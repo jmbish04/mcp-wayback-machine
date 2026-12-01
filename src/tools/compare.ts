@@ -1,6 +1,7 @@
 /**
- * Compare tool ΓÇö diffs two archived snapshots using Wayback Changes.
- * Fetches raw content of both snapshots and provides a visual diff URL.
+ * Compare tool: semantic diff of two archived snapshots (M3).
+ * Extracts readable Markdown from both, diffs it block by block, and also
+ * provides the Wayback Changes visual diff URL.
  */
 
 import * as z from "zod";
@@ -8,7 +9,8 @@ import { CdxResponse } from "../schemas.ts";
 import { HttpError } from "../utils/http.ts";
 import { formatTimestamp, HttpUrl, Timestamp } from "../utils/validation.ts";
 import type { ToolContext } from "./context.ts";
-import { diffTexts, type DiffStats } from "../diff/index.ts";
+import { diffTexts } from "../diff/index.ts";
+import type { DiffStats } from "../contracts/diff.ts";
 import { renderSnapshot, type ExtractionParams } from "./extraction.ts";
 
 export const CompareSnapshots = z.object({
@@ -23,7 +25,7 @@ export const CompareSnapshots = z.object({
     }),
     mode: z.enum(["diff", "full", "both"]).optional().meta({
         description:
-            'What to return: "diff" (default; unified diff of the readable text only), "full" (both snapshots in full), or "both".',
+            'What to return: "diff" (default; block-level diff of the readable text only), "full" (both snapshots in full), or "both".',
     }),
     format: z.enum(["markdown", "text", "raw"]).optional().meta({
         description:
@@ -39,7 +41,7 @@ export const CompareSnapshots = z.object({
     }),
     context: z.int().min(0).max(20).optional().meta({
         description:
-            "Unchanged lines shown around each change in the diff. Default 2.",
+            "Unchanged blocks shown around each change in the diff. Default 1.",
     }),
 });
 
@@ -63,7 +65,10 @@ interface CompareResult {
     identical?: boolean;
     diff?: string;
     diffTruncated?: boolean;
-    diffTimedOut?: boolean;
+    /** Changes left out of `diff` by the size cap. */
+    omittedChanges?: number;
+    /** The edit limit forced a coarse (still correct) diff. */
+    coarse?: boolean;
     diffStats?: DiffStats;
 }
 
@@ -123,7 +128,7 @@ export async function compareSnapshots(
                           contentB,
                           input.context === undefined
                               ? {}
-                              : { context: input.context }
+                              : { render: { context: input.context } }
                       );
 
             return {
@@ -145,13 +150,12 @@ export async function compareSnapshots(
                 ...(diff === undefined
                     ? {}
                     : {
-                          identical: diff.identical,
-                          diff: diff.diff,
-                          diffTruncated: diff.truncated,
-                          diffTimedOut: diff.timedOut,
-                          ...(diff.stats === undefined
-                              ? {}
-                              : { diffStats: diff.stats }),
+                          identical: diff.diff.identical,
+                          diff: diff.rendered.text,
+                          diffTruncated: diff.rendered.truncated,
+                          omittedChanges: diff.rendered.omittedChanges,
+                          coarse: diff.diff.coarse,
+                          diffStats: diff.diff.stats,
                       }),
             };
         }

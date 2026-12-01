@@ -14,6 +14,7 @@ import { ClearCache, clearCache } from "./tools/cache.ts";
 import { CompareSnapshots, compareSnapshots } from "./tools/compare.ts";
 import { Health, health } from "./tools/health.ts";
 import { describeExtraction } from "./tools/extraction.ts";
+import { fenceUntrusted } from "./diff/render.ts";
 import type { ToolContext } from "./tools/context.ts";
 
 import pkg from "../package.json" with { type: "json" };
@@ -107,7 +108,7 @@ export function createServer(ctx: ToolContext): McpServer {
                 if (result.extraction !== undefined) {
                     text += `\n${describeExtraction(result.extraction)}`;
                 }
-                text += `\n\n--- BEGIN UNTRUSTED ARCHIVED CONTENT ---\n${result.content}\n--- END UNTRUSTED ARCHIVED CONTENT ---`;
+                text += `\n\n${fenceUntrusted("ARCHIVED CONTENT", result.content)}`;
             }
 
             return toolResult(result.success, text);
@@ -255,23 +256,24 @@ export function createServer(ctx: ToolContext): McpServer {
             if (result.format !== undefined) {
                 text += `\nCompared as: ${result.format}`;
             }
-            if (result.diffTimedOut === true) {
-                text +=
-                    '\n\nThe snapshots differ too much to diff in time; use mode "full" or a narrower selector.';
-            } else if (result.identical === true) {
+            if (result.identical === true) {
                 text += "\n\nNo text changes between the snapshots.";
             } else if (result.diff !== undefined) {
                 const st = result.diffStats;
                 if (st !== undefined) {
-                    text += `\n\nChanges: +${String(st.linesAdded)} / -${String(st.linesRemoved)} lines in ${String(st.hunks)} hunk(s), ${String(Math.round(st.similarity * 100))}% of lines unchanged`;
+                    text += `\n\nChanges: ${String(st.replaced)} changed, ${String(st.inserted)} added, ${String(st.deleted)} removed, ${String(st.equal)} unchanged blocks`;
                 }
-                text += `\n\n--- BEGIN UNTRUSTED DIFF (A -> B) ---\n${result.diff}${result.diffTruncated === true ? "\n... [diff truncated]" : ""}\n--- END UNTRUSTED DIFF ---`;
+                if (result.coarse === true) {
+                    text +=
+                        "\nThe snapshots differ heavily, so the diff is coarse (whole blocks, not a minimal edit).";
+                }
+                text += `\nLegend: - removed, + added, ~ changed ([-old-]{+new+})\n\n${fenceUntrusted("DIFF A->B", result.diff)}`;
             }
             if (result.contentA !== undefined) {
-                text += `\n\n--- BEGIN UNTRUSTED SNAPSHOT A CONTENT ---\n${result.contentA}\n--- END UNTRUSTED SNAPSHOT A CONTENT ---`;
+                text += `\n\n${fenceUntrusted("SNAPSHOT A CONTENT", result.contentA)}`;
             }
             if (result.contentB !== undefined) {
-                text += `\n\n--- BEGIN UNTRUSTED SNAPSHOT B CONTENT ---\n${result.contentB}\n--- END UNTRUSTED SNAPSHOT B CONTENT ---`;
+                text += `\n\n${fenceUntrusted("SNAPSHOT B CONTENT", result.contentB)}`;
             }
 
             return toolResult(result.success, text);

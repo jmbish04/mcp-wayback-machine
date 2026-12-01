@@ -79,7 +79,6 @@
     "@hono/zod-openapi": "1.6.3",
     "@modelcontextprotocol/sdk": "1.29.0",
     "commander": "14.0.3",
-    "diff": "9.0.0",
     "drizzle-orm": "0.45.4",
     "hono": "4.13.20",
     "node-html-parser": "9.0.7",
