@@ -125,6 +125,18 @@ export const renderDiff: RenderDiff = (diff, options) => {
             lines.push(`§ ${section}`);
         lines.push(line(op));
         const entry = lines.join("\n");
+        if (
+            changed[i] === true &&
+            shownChanges === 0 &&
+            entry.length > budget
+        ) {
+            // The first change alone is too big: show a clipped copy rather
+            // than nothing. It still counts as omitted, so `truncated` holds.
+            out.push(`${entry.slice(0, Math.max(0, budget - 1))}…`);
+            size = budget;
+            truncated = true;
+            continue;
+        }
         if (add(entry)) {
             lastSection = section === "" ? lastSection : section;
             // Blocks after a heading sit in its section; do not announce it again.

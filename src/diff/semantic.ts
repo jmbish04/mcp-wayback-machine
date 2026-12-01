@@ -84,34 +84,33 @@ function compareBlockLists(a: readonly Block[], b: readonly Block[]): number {
 }
 
 /**
- * Move each delete ahead of an insert that immediately precedes it. Both
- * projections are unchanged by swapping an adjacent insert/delete pair, and
- * the result reads deletes-first whichever side was diffed.
+ * Within each maximal run of insert/delete items, emit the deletes first,
+ * then the inserts, each in their original order. One linear pass. Both
+ * projections are unchanged, and output reads deletes-first whichever side
+ * was diffed.
  */
 function deletesFirst<T>(
     items: T[],
     isInsert: (t: T) => boolean,
     isDelete: (t: T) => boolean
 ): T[] {
-    const out = items.slice();
-    let swapped = true;
-    while (swapped) {
-        swapped = false;
-        for (let i = 0; i + 1 < out.length; i++) {
-            const x = out[i];
-            const y = out[i + 1];
-            if (
-                x !== undefined &&
-                y !== undefined &&
-                isInsert(x) &&
-                isDelete(y)
-            ) {
-                out[i] = y;
-                out[i + 1] = x;
-                swapped = true;
-            }
+    const out: T[] = [];
+    let deletes: T[] = [];
+    let inserts: T[] = [];
+    const flush = (): void => {
+        out.push(...deletes, ...inserts);
+        deletes = [];
+        inserts = [];
+    };
+    for (const item of items) {
+        if (isDelete(item)) deletes.push(item);
+        else if (isInsert(item)) inserts.push(item);
+        else {
+            flush();
+            out.push(item);
         }
     }
+    flush();
     return out;
 }
 

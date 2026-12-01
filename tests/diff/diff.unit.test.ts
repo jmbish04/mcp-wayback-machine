@@ -233,11 +233,19 @@ describe("diffBlocks properties", () => {
         const allDifferent = Array.from({ length: 10_000 }, (_, i) =>
             p(`other ${String(i)}`)
         );
-        const t0 = performance.now();
-        const d = diffBlocks(before, after);
-        const d2 = diffBlocks(before, allDifferent);
-        const elapsed = performance.now() - t0;
-        assert.ok(elapsed < 1000, `took ${String(Math.round(elapsed))}ms`);
+        // Time each direction separately: the mirrored path must be bounded too.
+        const timed = <T>(fn: () => T): T => {
+            const t0 = performance.now();
+            const result = fn();
+            const ms = performance.now() - t0;
+            assert.ok(ms < 1000, `took ${String(Math.round(ms))}ms`);
+            return result;
+        };
+        const d = timed(() => diffBlocks(before, after));
+        timed(() => diffBlocks(after, before));
+        const d2 = timed(() => diffBlocks(before, allDifferent));
+        const d3 = timed(() => diffBlocks(allDifferent, before));
+        assert.equal(d3.stats.deleted, d2.stats.inserted);
         assert.equal(d.stats.replaced, 104);
         assert.equal(d2.coarse, true);
         assertSameBlocks(projectAfter(d2.ops), allDifferent, "10k coarse");
@@ -385,6 +393,17 @@ describe("renderDiff", () => {
         assert.ok(r.omittedChanges > 0);
         assert.ok(r.text.length <= 500, String(r.text.length));
         assert.match(r.text, /more changes not shown$/);
+    });
+
+    it("clips a first change that alone exceeds maxChars, still counting it as omitted", () => {
+        const r = renderDiff(
+            diffBlocks([], [p("y".repeat(2_000)), p("second")]),
+            { maxChars: 300 }
+        );
+        assert.equal(r.truncated, true);
+        assert.equal(r.omittedChanges, 2);
+        assert.match(r.text, /^\+ y{50,}…\n… 2 more changes not shown$/);
+        assert.ok(r.text.length <= 300, String(r.text.length));
     });
 
     it("labels non-paragraph kinds and section changes", () => {
