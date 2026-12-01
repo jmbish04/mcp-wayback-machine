@@ -78,12 +78,15 @@ export function renderSnapshot(
     body: string,
     contentType: string,
     modifier: string,
-    params: ExtractionParams
+    params: ExtractionParams,
+    /** Apply the 200,000-character output cap. Off for diff inputs. */
+    cap = true
 ): RenderedSnapshot {
+    const limit = (text: string): string => (cap ? capContent(text) : text);
     const requested = params.format ?? "markdown";
     if (requested === "raw" || modifier !== "id_" || !isHtml(contentType)) {
         return {
-            content: capContent(body),
+            content: limit(body),
             contentType,
             extraction: { format: "raw" },
         };
@@ -127,9 +130,7 @@ export function renderSnapshot(
             .join("\n");
     } else {
         content =
-            result.chunk === undefined
-                ? capContent(result.content)
-                : result.content;
+            result.chunk === undefined ? limit(result.content) : result.content;
     }
     const outType =
         requested === "html"

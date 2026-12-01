@@ -261,7 +261,15 @@ export function createServer(ctx: ToolContext): McpServer {
             if (result.format !== undefined) {
                 text += `\nCompared as: ${result.format}`;
             }
-            if (result.identical === true) {
+            if (result.selectorMatchedA === false) {
+                text += "\nSelector matched nothing in snapshot A.";
+            }
+            if (result.selectorMatchedB === false) {
+                text += "\nSelector matched nothing in snapshot B.";
+            }
+            if (result.warning !== undefined) {
+                text += `\n\n${result.warning}`;
+            } else if (result.identical === true) {
                 text += "\n\nNo text changes between the snapshots.";
             } else if (result.diff !== undefined) {
                 const st = result.diffStats;

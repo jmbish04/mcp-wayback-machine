@@ -520,11 +520,17 @@ describe("compareSnapshots semantic diff", () => {
         const c = testContext(
             fakeFetch([
                 {
-                    url: "cdx/search/cdx",
+                    url: "limit=-1",
+                    body: JSON.stringify([
+                        ["timestamp", "statuscode"],
+                        ["20240101120000", "200"],
+                    ]),
+                },
+                {
+                    url: "limit=1",
                     body: JSON.stringify([
                         ["timestamp", "statuscode"],
                         ["20230101120000", "200"],
-                        ["20240101120000", "200"],
                     ]),
                 },
                 {
@@ -546,6 +552,115 @@ describe("compareSnapshots semantic diff", () => {
         assert.equal(r.format, "text");
         assert.match(r.contentA ?? "", /^Pricing/);
         assert.ok(r.diff !== undefined);
+    });
+
+    it("fails when the selector matches nothing in either snapshot", async () => {
+        const r = await compareSnapshots(
+            { ...ts, selector: "#absent" },
+            ctx(page("a", "x1"), page("b", "y2"))
+        );
+        assert.equal(r.success, false);
+        assert.equal(r.identical, undefined);
+        assert.match(r.message, /matched nothing in either snapshot/);
+    });
+
+    it("reports which side a selector missed and diffs the other", async () => {
+        const withTable = page("a", "x1").replace(
+            "</main>",
+            "<table><tr><td>row</td></tr></table></main>"
+        );
+        const r = await compareSnapshots(
+            { ...ts, selector: "table" },
+            ctx(withTable, page("a", "y2"))
+        );
+        assert.equal(r.selectorMatchedA, true);
+        assert.equal(r.selectorMatchedB, false);
+        assert.equal(r.identical, false);
+        assert.deepEqual(r.diffStats, {
+            equal: 0,
+            inserted: 0,
+            deleted: 1,
+            replaced: 0,
+        });
+    });
+
+    it("lets a selector match page chrome such as nav", async () => {
+        const r = await compareSnapshots(
+            { ...ts, selector: "nav" },
+            ctx(page("a", "x1"), page("a", "y2"))
+        );
+        assert.equal(r.identical, false);
+        assert.match(r.diff ?? "", /\[-x1-\]\{\+y2\+\}/);
+    });
+
+    it("detects a change beyond the 200,000-character output cap", async () => {
+        const long = "word ".repeat(50_000);
+        const a = `<main><p>${long}</p><p>tail old</p></main>`;
+        const b = `<main><p>${long}</p><p>tail new</p></main>`;
+        const r = await compareSnapshots({ ...ts, mode: "both" }, ctx(a, b));
+        assert.equal(r.identical, false);
+        assert.match(r.diff ?? "", /tail \[-old-\]\{\+new\+\}/);
+        assert.match(r.contentA ?? "", /\[truncated: snapshot exceeded/);
+    });
+
+    it("does not claim identical when neither side yields text", async () => {
+        const empty =
+            "<html><body><script>x()</script><nav>only chrome</nav></body></html>";
+        const r = await compareSnapshots(
+            ts,
+            ctx(empty, empty.replace("x()", "y()"))
+        );
+        assert.equal(r.success, true);
+        assert.equal(r.identical, undefined);
+        assert.match(r.warning ?? "", /No readable text/);
+    });
+
+    it("honours a single given timestamp and resolves the other", async () => {
+        const c = testContext(
+            fakeFetch([
+                {
+                    url: "limit=-1",
+                    body: JSON.stringify([
+                        ["timestamp", "statuscode"],
+                        ["20250101120000", "200"],
+                    ]),
+                },
+                {
+                    url: "limit=1",
+                    body: JSON.stringify([
+                        ["timestamp", "statuscode"],
+                        ["20100101120000", "200"],
+                    ]),
+                },
+                {
+                    url: "20230101120000id_",
+                    body: page("a", "x"),
+                    headers: { "Content-Type": "text/html" },
+                },
+                {
+                    url: "20250101120000id_",
+                    body: page("b", "y"),
+                    headers: { "Content-Type": "text/html" },
+                },
+                {
+                    url: "20100101120000id_",
+                    body: page("c", "y"),
+                    headers: { "Content-Type": "text/html" },
+                },
+            ])
+        );
+        const onlyA = await compareSnapshots(
+            { url: "https://e.com", timestampA: "20230101120000" },
+            c
+        );
+        assert.equal(onlyA.snapshotA?.timestamp, "20230101120000");
+        assert.equal(onlyA.snapshotB?.timestamp, "20250101120000");
+        const onlyB = await compareSnapshots(
+            { url: "https://e.com", timestampB: "20230101120000" },
+            c
+        );
+        assert.equal(onlyB.snapshotA?.timestamp, "20100101120000");
+        assert.equal(onlyB.snapshotB?.timestamp, "20230101120000");
     });
 
     it("diffTexts runs end to end", () => {

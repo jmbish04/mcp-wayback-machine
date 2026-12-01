@@ -32,7 +32,10 @@ export interface ExtractOptions {
     format?: ExtractFormat;
     /** CSS selector; only matching elements are kept (in document order). */
     selector?: string;
-    /** Keep nav/header/footer/aside instead of stripping them. */
+    /**
+     * Keep nav/header/footer/aside instead of stripping them. Defaults to
+     * true when a selector is given, false otherwise.
+     */
     keepBoilerplate?: boolean;
     /** Emit image references in Markdown. */
     includeImages?: boolean;
@@ -139,16 +142,16 @@ export function extractContent(
     options: ExtractOptions = {}
 ): ExtractResult {
     const format = options.format ?? "markdown";
-    const cleaned = cleanArchivedHtml(
-        html,
-        options.keepBoilerplate === undefined
-            ? {}
-            : { keepBoilerplate: options.keepBoilerplate }
-    );
+    // An explicit selector is a statement of what the caller wants, so chrome
+    // is kept for it unless they say otherwise: selector "nav" must match.
+    const hasSelector =
+        options.selector !== undefined && options.selector.trim() !== "";
+    const keepBoilerplate = options.keepBoilerplate ?? hasSelector;
+    const cleaned = cleanArchivedHtml(html, { keepBoilerplate });
 
     let scope: HTMLElement | undefined;
     let selectorMatched: boolean | undefined;
-    if (options.selector !== undefined && options.selector.trim() !== "") {
+    if (hasSelector && options.selector !== undefined) {
         scope = selectRoot(cleaned.root, options.selector);
         selectorMatched = scope !== undefined;
     } else {

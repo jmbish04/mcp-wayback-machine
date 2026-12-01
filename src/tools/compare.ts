@@ -7,7 +7,12 @@
 import * as z from "zod";
 import { CdxResponse } from "../schemas.ts";
 import { HttpError } from "../utils/http.ts";
-import { formatTimestamp, HttpUrl, Timestamp } from "../utils/validation.ts";
+import {
+    capContent,
+    formatTimestamp,
+    HttpUrl,
+    Timestamp,
+} from "../utils/validation.ts";
 import type { ToolContext } from "./context.ts";
 import { diffTexts } from "../diff/index.ts";
 import type { DiffStats } from "../contracts/diff.ts";
@@ -70,6 +75,28 @@ interface CompareResult {
     /** The edit limit forced a coarse (still correct) diff. */
     coarse?: boolean;
     diffStats?: DiffStats;
+    /** Per side: false when the selector matched nothing in that snapshot. */
+    selectorMatchedA?: boolean;
+    selectorMatchedB?: boolean;
+    /** Why `identical` is absent although a diff was requested. */
+    warning?: string;
+}
+
+/** Oldest (limit=1) or newest (limit=-1) capture with status 200. */
+async function boundaryCapture(
+    url: string,
+    which: "oldest" | "newest",
+    ctx: ToolContext
+): Promise<string | undefined> {
+    const cdxUrl = new URL("https://web.archive.org/cdx/search/cdx");
+    cdxUrl.searchParams.set("url", url);
+    cdxUrl.searchParams.set("output", "json");
+    cdxUrl.searchParams.set("fl", "timestamp,statuscode");
+    cdxUrl.searchParams.set("filter", "statuscode:200");
+    cdxUrl.searchParams.set("limit", which === "oldest" ? "1" : "-1");
+    const data = await ctx.fetchJSON(cdxUrl.toString(), CdxResponse);
+    // First row is the header.
+    return data[1]?.[0];
 }
 
 /**
@@ -86,114 +113,112 @@ export async function compareSnapshots(
     const format = input.format ?? "markdown";
 
     try {
-        // If both timestamps provided, fetch both snapshots directly.
-        // Both values have been validated against the Timestamp schema
-        // (14 digits) so they can be safely interpolated into the URL path.
-        if (timestampA !== undefined && timestampB !== undefined) {
-            const snapshotAUrl = `https://web.archive.org/web/${timestampA}id_/${url}`;
-            const snapshotBUrl = `https://web.archive.org/web/${timestampB}id_/${url}`;
-
-            const [responseA, responseB] = await Promise.all([
-                ctx.fetch(snapshotAUrl),
-                ctx.fetch(snapshotBUrl),
-            ]);
-
-            const [bodyA, bodyB] = await Promise.all([
-                responseA.text(),
-                responseB.text(),
-            ]);
-            const params: ExtractionParams = { format };
-            if (input.selector !== undefined) params.selector = input.selector;
-            if (input.keepBoilerplate !== undefined)
-                params.keepBoilerplate = input.keepBoilerplate;
-            const typeA = responseA.headers.get("Content-Type") ?? "text/html";
-            const typeB = responseB.headers.get("Content-Type") ?? "text/html";
-            const contentA = renderSnapshot(
-                bodyA,
-                typeA,
-                "id_",
-                params
-            ).content;
-            const contentB = renderSnapshot(
-                bodyB,
-                typeB,
-                "id_",
-                params
-            ).content;
-            const diff =
-                mode === "full"
-                    ? undefined
-                    : diffTexts(
-                          contentA,
-                          contentB,
-                          input.context === undefined
-                              ? {}
-                              : { render: { context: input.context } }
-                      );
-
-            return {
-                success: true,
-                message: `Comparing snapshots of ${url}`,
-                snapshotA: {
-                    timestamp: timestampA,
-                    date: formatTimestamp(timestampA),
-                    url: snapshotAUrl,
-                },
-                snapshotB: {
-                    timestamp: timestampB,
-                    date: formatTimestamp(timestampB),
-                    url: snapshotBUrl,
-                },
-                changesUrl: `https://web.archive.org/web/changes/${encodeURIComponent(url)}`,
-                format,
-                ...(mode === "diff" ? {} : { contentA, contentB }),
-                ...(diff === undefined
-                    ? {}
-                    : {
-                          identical: diff.diff.identical,
-                          diff: diff.rendered.text,
-                          diffTruncated: diff.rendered.truncated,
-                          omittedChanges: diff.rendered.omittedChanges,
-                          coarse: diff.diff.coarse,
-                          diffStats: diff.diff.stats,
-                      }),
-            };
-        }
-
-        // Find available snapshots via CDX API to pick the boundary timestamps
-        const cdxUrl = new URL("https://web.archive.org/cdx/search/cdx");
-        cdxUrl.searchParams.set("url", url);
-        cdxUrl.searchParams.set("output", "json");
-        cdxUrl.searchParams.set("fl", "timestamp,statuscode");
-        cdxUrl.searchParams.set("filter", "statuscode:200");
-        cdxUrl.searchParams.set("limit", "-2");
-
-        const data = await ctx.fetchJSON(cdxUrl.toString(), CdxResponse);
-
-        // First row is headers, need at least 2 data rows
-        if (data.length < 3) {
+        // Resolve whichever timestamp was not given: A defaults to the oldest
+        // 200 capture, B to the newest. A given timestamp is always honoured.
+        const [resolvedA, resolvedB] = await Promise.all([
+            timestampA ?? boundaryCapture(url, "oldest", ctx),
+            timestampB ?? boundaryCapture(url, "newest", ctx),
+        ]);
+        if (resolvedA === undefined || resolvedB === undefined) {
             return {
                 success: false,
-                message: `Not enough archived snapshots found for ${url} to compare. Need at least 2 snapshots with status 200.`,
+                message: `Not enough archived snapshots found for ${url} to compare. Need captures with status 200.`,
             };
         }
-
-        const rows = data.slice(1);
-        const oldestTs = rows[0]?.[0];
-        const newestTs = rows[rows.length - 1]?.[0];
-
-        if (oldestTs === undefined || newestTs === undefined) {
+        if (resolvedA === resolvedB) {
             return {
                 success: false,
-                message: `Could not determine snapshot timestamps for ${url}`,
+                message: `Only one snapshot (${formatTimestamp(resolvedA)}) is available for ${url}; nothing to compare.`,
             };
         }
 
-        // Recurse with the resolved timestamps
-        return await compareSnapshots(
-            { ...input, timestampA: oldestTs, timestampB: newestTs },
-            ctx
+        // Both values are 14-digit timestamps (schema-validated or from the
+        // CDX index), so they can be safely interpolated into the URL path.
+        const snapshotAUrl = `https://web.archive.org/web/${resolvedA}id_/${url}`;
+        const snapshotBUrl = `https://web.archive.org/web/${resolvedB}id_/${url}`;
+        const [responseA, responseB] = await Promise.all([
+            ctx.fetch(snapshotAUrl),
+            ctx.fetch(snapshotBUrl),
+        ]);
+        const [bodyA, bodyB] = await Promise.all([
+            responseA.text(),
+            responseB.text(),
+        ]);
+
+        const params: ExtractionParams = { format };
+        if (input.selector !== undefined) params.selector = input.selector;
+        if (input.keepBoilerplate !== undefined)
+            params.keepBoilerplate = input.keepBoilerplate;
+        const typeA = responseA.headers.get("Content-Type") ?? "text/html";
+        const typeB = responseB.headers.get("Content-Type") ?? "text/html";
+        // Diff the full text; only the returned contents are capped.
+        const renderedA = renderSnapshot(bodyA, typeA, "id_", params, false);
+        const renderedB = renderSnapshot(bodyB, typeB, "id_", params, false);
+        const contentA = renderedA.content;
+        const contentB = renderedB.content;
+
+        const base: CompareResult = {
+            success: true,
+            message: `Comparing snapshots of ${url}`,
+            snapshotA: {
+                timestamp: resolvedA,
+                date: formatTimestamp(resolvedA),
+                url: snapshotAUrl,
+            },
+            snapshotB: {
+                timestamp: resolvedB,
+                date: formatTimestamp(resolvedB),
+                url: snapshotBUrl,
+            },
+            changesUrl: `https://web.archive.org/web/changes/${encodeURIComponent(url)}`,
+            format,
+        };
+        const matchedA = renderedA.extraction.selectorMatched;
+        const matchedB = renderedB.extraction.selectorMatched;
+        if (matchedA !== undefined) base.selectorMatchedA = matchedA;
+        if (matchedB !== undefined) base.selectorMatchedB = matchedB;
+        if (matchedA === false && matchedB === false) {
+            return {
+                ...base,
+                success: false,
+                message: `Selector "${input.selector ?? ""}" matched nothing in either snapshot of ${url}; nothing was compared.`,
+            };
+        }
+        if (mode !== "diff") {
+            base.contentA = capContent(contentA);
+            base.contentB = capContent(contentB);
+        }
+        if (mode === "full") return base;
+
+        // Two empty extractions from non-empty pages were never compared.
+        if (
+            contentA.trim() === "" &&
+            contentB.trim() === "" &&
+            (bodyA.trim() !== "" || bodyB.trim() !== "")
+        ) {
+            return {
+                ...base,
+                warning:
+                    'No readable text was extracted from either snapshot, so they were not compared. Try format "raw" or a different selector.',
+            };
+        }
+
+        const diff = diffTexts(
+            contentA,
+            contentB,
+            input.context === undefined
+                ? {}
+                : { render: { context: input.context } }
         );
+        return {
+            ...base,
+            identical: diff.diff.identical,
+            diff: diff.rendered.text,
+            diffTruncated: diff.rendered.truncated,
+            omittedChanges: diff.rendered.omittedChanges,
+            coarse: diff.diff.coarse,
+            diffStats: diff.diff.stats,
+        };
     } catch (error) {
         if (error instanceof HttpError) {
             return {

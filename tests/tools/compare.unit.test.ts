@@ -42,12 +42,17 @@ describe("compareSnapshots", () => {
         const ctx = testContext(
             fakeFetch([
                 {
-                    url: "web.archive.org/cdx/search/cdx",
+                    url: "limit=-1",
+                    body: JSON.stringify([
+                        ["timestamp", "statuscode"],
+                        ["20240101120000", "200"],
+                    ]),
+                },
+                {
+                    url: "limit=1",
                     body: JSON.stringify([
                         ["timestamp", "statuscode"],
                         ["20220101120000", "200"],
-                        ["20230101120000", "200"],
-                        ["20240101120000", "200"],
                     ]),
                 },
                 {
@@ -88,7 +93,7 @@ describe("compareSnapshots", () => {
         );
 
         assert.equal(result.success, false);
-        assert.match(result.message, /Not enough archived snapshots/);
+        assert.match(result.message, /Only one snapshot/);
     });
 
     it("handles HTTP errors", async () => {
