@@ -99,7 +99,8 @@ Existing tables considered: the repo has none. Maestro's `agent_token_usage` and
 5. Retention is 365 days. The purge runs on the LXC and deletes in this order: AI file, raw file, `results` row, `requests` row. The foreign key refuses any other order.
 6. `disk_location` and `ai_location` are absolute paths under the storage root. The store builds them from ids, never from a URL. It rejects a path that resolves outside the root.
 7. This project uses its own database role and its own Hyperdrive config. Hyperdrive `76037228db004897addf4c150279dc37` belongs to colby-maestro production. Never bind it here.
-8. Listing is keyset paging over `(ts, id)` descending. The `searchTerm` filter is an exact match.
+8. Listing is keyset paging over `(ts, id)` descending. Timestamps have precision 3, so a cursor built from a JS Date is exact. A malformed cursor is a 400. The `searchTerm` filter is an exact match.
+9. Recorded results come from structured tool output, never from text scraped out of the rendered answer. The fence is for the model and may change.
 
 ## 2. HTTP routes
 

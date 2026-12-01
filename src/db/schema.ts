@@ -7,6 +7,9 @@
  * Result bytes are never stored here, nor on any Cloudflare product. A row
  * stores where the bytes are on the LXC disk, how many, and their sha256.
  *
+ * Timestamps are precision 3: a cursor carries a JS Date, which has
+ * milliseconds only, so a microsecond column would make paging skip rows.
+ *
  * Contract: docs/architecture/contracts.md, section 1.
  */
 
@@ -50,8 +53,13 @@ export const requests = wayback.table(
         searchTerm: text("search_term"),
         status: requestStatus("status").notNull().default("pending"),
         error: text("error"),
-        ts: timestamp("ts", { withTimezone: true }).notNull().defaultNow(),
-        completedAt: timestamp("completed_at", { withTimezone: true }),
+        ts: timestamp("ts", { withTimezone: true, precision: 3 })
+            .notNull()
+            .defaultNow(),
+        completedAt: timestamp("completed_at", {
+            withTimezone: true,
+            precision: 3,
+        }),
     },
     (t) => [
         // Plain ascending: ORDER BY ts DESC, id DESC is a backward scan. Drizzle's
@@ -111,7 +119,7 @@ export const results = wayback.table(
         aiSha256: text("ai_sha256"),
         aiError: text("ai_error"),
 
-        createdAt: timestamp("created_at", { withTimezone: true })
+        createdAt: timestamp("created_at", { withTimezone: true, precision: 3 })
             .notNull()
             .defaultNow(),
     },
