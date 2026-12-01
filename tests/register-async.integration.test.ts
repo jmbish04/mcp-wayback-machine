@@ -4,6 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createServer } from "../src/server.ts";
+import { CachingFetcher } from "../src/utils/cache.ts";
 import {
     currentRecording,
     overallState,
@@ -257,6 +258,54 @@ describe("fetch-layer capture", () => {
             [null, "20240101120000"]
         );
         assert.equal(entry.results[0]?.mediaType, "text/html; charset=utf-8");
+    });
+
+    it("binary snapshots are captured byte-for-byte through CachingFetcher", async () => {
+        const bytes = new Uint8Array([
+            0x25, 0x50, 0x44, 0x46, 0xff, 0xfe, 0x00, 0x80, 0x0a,
+        ]);
+        const realFetch = globalThis.fetch;
+        globalThis.fetch = () =>
+            Promise.resolve(
+                new Response(bytes, {
+                    headers: { "content-type": "application/pdf" },
+                })
+            );
+        try {
+            const fetcher = new CachingFetcher({
+                backend: {
+                    get: () => Promise.resolve(undefined),
+                    set: () => Promise.resolve(),
+                    delete: () => Promise.resolve(),
+                    clear: () => Promise.resolve(),
+                },
+            });
+            const ctx = testContext((url, o) => fetcher.fetch(url, o));
+            tapFetches(ctx);
+            const { log, recorder } = memoryRecorder();
+            await recordOperation(
+                { recorder },
+                { origin: "mcp", operation: "t", searchTerm: null },
+                async () => {
+                    const got = new Uint8Array(
+                        await (await ctx.fetch(SNAP)).arrayBuffer()
+                    );
+                    assert.deepEqual(
+                        [...got],
+                        [...bytes],
+                        "the tool also sees the raw bytes"
+                    );
+                }
+            );
+            const [entry] = log;
+            assert.ok(entry);
+            const [p] = entry.results;
+            assert.ok(p);
+            assert.deepEqual([...p.body], [...bytes]);
+            assert.equal(p.mediaType, "application/pdf");
+        } finally {
+            globalThis.fetch = realFetch;
+        }
     });
 
     it("save_url links the job to the request row via the capture scope", async () => {

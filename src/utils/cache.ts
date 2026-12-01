@@ -227,6 +227,18 @@ function serialiseHeaders(response: Response): Record<string, string> {
     return headers;
 }
 
+/** Content types whose body survives a text round-trip. Missing type: assume text (legacy behaviour). */
+export function isTextual(contentType: string | null): boolean {
+    if (contentType === null || contentType.trim() === "") return true;
+    const t = contentType.toLowerCase();
+    return (
+        t.startsWith("text/") ||
+        /\b(json|xml|javascript|ecmascript|x-www-form-urlencoded)\b/.test(t) ||
+        t.includes("+json") ||
+        t.includes("+xml")
+    );
+}
+
 function toResponse(cached: CachedResponse): Response {
     return new Response(cached.body, {
         status: cached.status,
@@ -295,6 +307,17 @@ export class CachingFetcher {
 
         // Cache miss — fetch from network
         const response = await fetchWithTimeout(url, options);
+        // The cache stores bodies as text. A binary body (PDF, image, octet
+        // stream) would be corrupted by a text round-trip, so it is passed
+        // through byte-for-byte and not cached.
+        if (!isTextual(response.headers.get("content-type"))) {
+            const bytes = await response.arrayBuffer();
+            return new Response(bytes, {
+                status: response.status,
+                statusText: response.statusText,
+                headers: serialiseHeaders(response),
+            });
+        }
         const body = await response.text();
         const entry: CachedResponse = {
             status: response.status,

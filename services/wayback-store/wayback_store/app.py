@@ -196,21 +196,23 @@ def create_app(root: Path, token: str, converter: Optional[Converter] = None) ->
         return Response(path.read_bytes(), media_type="application/octet-stream")
 
     @app.get("/results/stale", dependencies=[Depends(auth)])
-    def stale_results(older_than_hours: float = 24, limit: int = 500) -> dict:
-        """Files older than the cutoff, for the unreferenced-file sweep.
+    def stale_results(older_than_hours: float = 24, limit: int = 500, after: str = "") -> dict:
+        """Files older than the cutoff, in path order after `after`, for the sweep.
 
-        The service cannot see Postgres; the caller checks each location
-        against the results table and deletes only unreferenced ones.
+        Includes leftover .tmp-* files from a crashed write. The service cannot
+        see Postgres; the caller deletes only locations no row references.
         """
         cutoff = time.time() - older_than_hours * 3600
-        out: list[str] = []
+        limit = max(1, min(limit, 5000))
+        found: list[str] = []
         if results_root.exists():
             for p in results_root.rglob("*"):
-                if len(out) >= max(1, min(limit, 5000)):
-                    break
-                if p.is_file() and not p.name.startswith(".") and p.stat().st_mtime < cutoff:
-                    out.append(str(p))
-        return {"locations": out}
+                sp = str(p)
+                if (not after or sp > after) and p.is_file() and p.stat().st_mtime < cutoff:
+                    found.append(sp)
+        found.sort()
+        page = found[:limit]
+        return {"locations": page, "next": page[-1] if len(found) > limit else None}
 
     @app.delete("/results", dependencies=[Depends(auth)], status_code=204)
     def delete_result(location: str) -> Response:

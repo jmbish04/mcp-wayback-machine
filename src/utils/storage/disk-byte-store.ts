@@ -131,10 +131,17 @@ export class DiskResultByteStore implements ResultByteStore {
         }
     }
 
-    /** Files older than the cutoff, for the unreferenced-file sweep. */
-    async listStale(olderThanHours: number, limit: number): Promise<string[]> {
+    /**
+     * Files older than the cutoff, in path order, after `after`. Includes
+     * leftover `.tmp-*` files from a crashed write. Page with `next`.
+     */
+    async listStale(
+        olderThanHours: number,
+        limit: number,
+        after?: string
+    ): Promise<{ locations: string[]; next: string | null }> {
         const cutoff = Date.now() - olderThanHours * 3_600_000;
-        const out: string[] = [];
+        const all: string[] = [];
         const walk = async (dir: string): Promise<void> => {
             let entries;
             try {
@@ -143,19 +150,23 @@ export class DiskResultByteStore implements ResultByteStore {
                 return;
             }
             for (const e of entries) {
-                if (out.length >= limit) return;
                 const p = join(dir, e.name);
                 if (e.isDirectory()) await walk(p);
                 else if (
                     e.isFile() &&
-                    !e.name.startsWith(".") &&
+                    (after === undefined || p > after) &&
                     (await stat(p)).mtimeMs < cutoff
                 )
-                    out.push(p);
+                    all.push(p);
             }
         };
         await walk(this.root);
-        return out;
+        all.sort();
+        const locations = all.slice(0, limit);
+        return {
+            locations,
+            next: all.length > limit ? (locations.at(-1) ?? null) : null,
+        };
     }
 
     async delete(diskLocation: string): Promise<void> {

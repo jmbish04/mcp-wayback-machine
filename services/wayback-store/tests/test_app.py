@@ -149,3 +149,25 @@ def test_stale_listing_only_returns_old_files(client):
     assert got == [old]
     assert new not in got
     assert c.get("/results/stale").status_code == 401
+
+
+def test_stale_listing_pages_and_includes_tmp_leftovers(client):
+    import os as _os
+
+    c, root = client
+    rid = str(uuid.uuid4())
+    locs = [c.put(f"/results/{rid}/{i}", content=b"x", headers=H).json()["diskLocation"] for i in range(5)]
+    tmp = Path(locs[0]).parent / ".tmp-crashed"
+    tmp.write_bytes(b"partial")
+    t = time.time() - 48 * 3600
+    for p in locs + [str(tmp)]:
+        _os.utime(p, (t, t))
+    seen, after = [], ""
+    for _ in range(10):
+        r = c.get("/results/stale", params={"older_than_hours": 24, "limit": 2, "after": after}, headers=H).json()
+        seen += r["locations"]
+        if r["next"] is None:
+            break
+        after = r["next"]
+    assert sorted(seen) == sorted(locs + [str(tmp)])
+    assert len(seen) == len(set(seen))

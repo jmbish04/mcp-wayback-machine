@@ -12,7 +12,16 @@
  * first" and "row second") are deleted.
  */
 
-import { and, eq, inArray, lt, notExists, or } from "drizzle-orm";
+import {
+    and,
+    asc,
+    eq,
+    inArray,
+    lt,
+    notExists,
+    notInArray,
+    or,
+} from "drizzle-orm";
 import type { ResultByteStore } from "../contracts/requests.ts";
 import type { AnyPgDb } from "../db/recorder.ts";
 import { requests, results } from "../db/schema.ts";
@@ -20,8 +29,12 @@ import { requests, results } from "../db/schema.ts";
 export const RETENTION_DAYS = 365;
 
 export interface StaleLister {
-    /** Absolute locations of stored files older than the cutoff. */
-    listStale(olderThanHours: number, limit: number): Promise<string[]>;
+    /** Stored files older than the cutoff, in path order after `after`. */
+    listStale(
+        olderThanHours: number,
+        limit: number,
+        after?: string
+    ): Promise<{ locations: string[]; next: string | null }>;
 }
 
 export async function purgeExpiredRequests(
@@ -35,29 +48,43 @@ export async function purgeExpiredRequests(
     );
     const limit = options.limit ?? 200;
 
-    const old = await db
-        .select({
-            id: results.id,
-            disk: results.diskLocation,
-            ai: results.aiLocation,
-        })
-        .from(results)
-        .innerJoin(requests, eq(results.requestId, requests.id))
-        .where(lt(requests.ts, cutoff))
-        .limit(limit);
-
     let removed = 0;
     let fileErrors = 0;
-    for (const row of old) {
-        try {
-            if (row.ai !== null) await store.delete(row.ai);
-            await store.delete(row.disk);
-        } catch {
-            fileErrors += 1;
-            continue; // keep the row: it is the only record of where the file is
+    const failed: string[] = [];
+    // Oldest first. A row whose file cannot be deleted is skipped for the
+    // rest of this run, so it never blocks the rows behind it.
+    while (removed + fileErrors < limit) {
+        const batch = await db
+            .select({
+                id: results.id,
+                disk: results.diskLocation,
+                ai: results.aiLocation,
+            })
+            .from(results)
+            .innerJoin(requests, eq(results.requestId, requests.id))
+            .where(
+                failed.length > 0
+                    ? and(
+                          lt(requests.ts, cutoff),
+                          notInArray(results.id, failed)
+                      )
+                    : lt(requests.ts, cutoff)
+            )
+            .orderBy(asc(requests.ts), asc(results.id))
+            .limit(Math.min(100, limit - removed - fileErrors));
+        if (batch.length === 0) break;
+        for (const row of batch) {
+            try {
+                if (row.ai !== null) await store.delete(row.ai);
+                await store.delete(row.disk);
+            } catch {
+                fileErrors += 1;
+                failed.push(row.id);
+                continue; // keep the row: it is the only record of where the file is
+            }
+            await db.delete(results).where(eq(results.id, row.id));
+            removed += 1;
         }
-        await db.delete(results).where(eq(results.id, row.id));
-        removed += 1;
     }
 
     const gone = await db
@@ -81,32 +108,50 @@ export async function purgeExpiredRequests(
 export async function sweepUnreferencedFiles(
     db: AnyPgDb,
     store: ResultByteStore & StaleLister,
-    options: { olderThanHours?: number; limit?: number } = {}
-): Promise<{ checked: number; deleted: number }> {
-    const stale = await store.listStale(
-        Math.max(24, options.olderThanHours ?? 24),
-        options.limit ?? 500
-    );
-    if (stale.length === 0) return { checked: 0, deleted: 0 };
-    const referenced = await db
-        .select({ disk: results.diskLocation, ai: results.aiLocation })
-        .from(results)
-        .where(
-            or(
-                inArray(results.diskLocation, stale),
-                inArray(results.aiLocation, stale)
-            )
-        );
-    const keep = new Set<string>();
-    for (const r of referenced) {
-        keep.add(r.disk);
-        if (r.ai !== null) keep.add(r.ai);
-    }
+    options: {
+        olderThanHours?: number;
+        pageSize?: number;
+        maxPages?: number;
+        after?: string;
+    } = {}
+): Promise<{ checked: number; deleted: number; nextCursor: string | null }> {
+    const hours = Math.max(24, options.olderThanHours ?? 24);
+    const pageSize = options.pageSize ?? 500;
+    let cursor: string | undefined = options.after;
+    let checked = 0;
     let deleted = 0;
-    for (const loc of stale) {
-        if (keep.has(loc)) continue;
-        await store.delete(loc);
-        deleted += 1;
+    // Page through every stale file so healthy old files can never hide an orphan.
+    for (let page = 0; page < (options.maxPages ?? 50); page++) {
+        const { locations, next } = await store.listStale(
+            hours,
+            pageSize,
+            cursor
+        );
+        if (locations.length > 0) {
+            const referenced = await db
+                .select({ disk: results.diskLocation, ai: results.aiLocation })
+                .from(results)
+                .where(
+                    or(
+                        inArray(results.diskLocation, locations),
+                        inArray(results.aiLocation, locations)
+                    )
+                );
+            const keep = new Set<string>();
+            for (const r of referenced) {
+                keep.add(r.disk);
+                if (r.ai !== null) keep.add(r.ai);
+            }
+            for (const loc of locations) {
+                checked += 1;
+                if (keep.has(loc)) continue;
+                await store.delete(loc);
+                deleted += 1;
+            }
+        }
+        if (next === null) return { checked, deleted, nextCursor: null };
+        cursor = next;
     }
-    return { checked: stale.length, deleted };
+    // Budget spent: pass nextCursor as `after` on the next run.
+    return { checked, deleted, nextCursor: cursor ?? null };
 }

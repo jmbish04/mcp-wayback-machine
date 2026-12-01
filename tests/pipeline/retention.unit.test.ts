@@ -114,4 +114,63 @@ describe("retention (PGlite + disk)", () => {
             "";
         assert.ok(await store.get(kept), "referenced file kept");
     });
+
+    it("reaches an orphan behind many healthy old files, and removes .tmp leftovers", async () => {
+        const id = await rec.begin({
+            origin: "mcp",
+            operation: "x",
+            searchTerm: null,
+        });
+        for (let i = 0; i < 10; i++)
+            await rec.addResult(id, i, payload(`ok${String(i)}`));
+        const orphan = await store.put(id, 99, payload("orphan"));
+        const dir = join(root, id.slice(0, 2), id);
+        const { writeFile } = await import("node:fs/promises");
+        await writeFile(join(dir, ".tmp-crashed"), "partial");
+        const t = new Date(Date.now() - 48 * 3_600_000);
+        for (const f of await readdir(dir)) await utimes(join(dir, f), t, t);
+
+        const r = await sweepUnreferencedFiles(ctx.db, store, { pageSize: 5 });
+        assert.equal(r.deleted, 2);
+        assert.equal(r.checked, 12);
+        assert.equal(r.nextCursor, null);
+        assert.equal(await store.get(orphan.diskLocation), undefined);
+        assert.ok(!(await readdir(dir)).includes(".tmp-crashed"));
+        assert.equal((await readdir(dir)).length, 10);
+    });
+
+    it("purge skips rows whose files fail and still reaches the rows behind them", async () => {
+        const ids: string[] = [];
+        for (let i = 0; i < 3; i++) {
+            const id = await rec.begin({
+                origin: "mcp",
+                operation: `o${String(i)}`,
+                searchTerm: null,
+            });
+            await rec.addResult(id, 0, payload(`b${String(i)}`));
+            await ctx.client.exec(
+                `update wayback.requests set ts = now() - interval '${String(400 + 10 - i)} days' where id = '${id}'`
+            );
+            ids.push(id);
+        }
+        const oldestLoc =
+            (await getRequestResults(ctx.db, ids[0] ?? ""))?.results[0]
+                ?.diskLocation ?? "";
+        const flaky = {
+            put: store.put.bind(store),
+            get: store.get.bind(store),
+            delete: (loc: string) =>
+                loc === oldestLoc
+                    ? Promise.reject(new Error("EIO"))
+                    : store.delete(loc),
+        };
+        const r = await purgeExpiredRequests(ctx.db, flaky, { limit: 2 });
+        assert.deepEqual(r, { results: 1, requests: 1, fileErrors: 1 });
+        // The oldest (failing) row survives; the next-oldest was purged despite limit 2.
+        assert.equal(
+            (await getRequestResults(ctx.db, ids[0] ?? ""))?.results.length,
+            1
+        );
+        assert.equal(await getRequestResults(ctx.db, ids[1] ?? ""), undefined);
+    });
 });

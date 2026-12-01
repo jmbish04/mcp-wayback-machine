@@ -27,6 +27,7 @@ const StaleResponse = z.object({
             .trim()
             .regex(/^\/[^/]/)
     ),
+    next: z.string().trim().nullable(),
 });
 
 const PutResponse = z.object({
@@ -137,10 +138,19 @@ export class HttpResultByteStore implements ResultByteStore {
         return new Uint8Array(await res.arrayBuffer());
     }
 
-    /** Unreferenced-file sweep support: files older than the cutoff. */
-    async listStale(olderThanHours: number, limit: number): Promise<string[]> {
+    /** Unreferenced-file sweep support: files older than the cutoff, paged by path. */
+    async listStale(
+        olderThanHours: number,
+        limit: number,
+        after?: string
+    ): Promise<{ locations: string[]; next: string | null }> {
+        const q = new URLSearchParams({
+            older_than_hours: String(olderThanHours),
+            limit: String(limit),
+        });
+        if (after !== undefined) q.set("after", after);
         const res = await this.fetcher.fetch(
-            `${this.base}/results/stale?older_than_hours=${String(olderThanHours)}&limit=${String(limit)}`,
+            `${this.base}/results/stale?${q.toString()}`,
             {
                 headers: this.auth(),
                 signal: AbortSignal.timeout(this.timeoutMs),
@@ -151,7 +161,7 @@ export class HttpResultByteStore implements ResultByteStore {
                 `Byte store stale listing failed: HTTP ${String(res.status)}`
             );
         const json: unknown = await res.json();
-        return StaleResponse.parse(json).locations;
+        return StaleResponse.parse(json);
     }
 
     async delete(diskLocation: string): Promise<void> {
