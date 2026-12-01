@@ -314,6 +314,29 @@ for (const [name, makeStore] of stores) {
             assert.equal(await store.purgeExpired(clock.t + 7 * 24 * 3600), 1);
         });
 
+        it("drain purges expired jobs", async () => {
+            const { service, clock } = setup(
+                new FakeSpn2([
+                    {
+                        kind: "already_archived",
+                        archivedUrl: `https://web.archive.org/web/20260101000000/${URL}`,
+                        timestamp: "20260101000000",
+                    },
+                ])
+            );
+            const { jobId } = await service.submit({
+                url: URL,
+                options: {},
+                credentialSource: "worker",
+                requestId: null,
+            });
+            await service.drain(10);
+            assert.equal((await service.status(jobId))?.status, "done");
+            clock.advance(7 * 24 * 3600);
+            await service.drain(10);
+            assert.equal(await service.status(jobId), undefined);
+        });
+
         it("status of an unknown or malformed id is undefined", async () => {
             const { service } = setup(new FakeSpn2([]));
             assert.equal(await service.status("not-a-uuid"), undefined);

@@ -140,6 +140,8 @@ export class DefaultSaveJobService implements SaveJobService {
         readonly advanced: number;
         readonly failed: number;
     }> {
+        // Contract section 4, rule 8: purge expired jobs in the drain.
+        await this.store.purgeExpired(this.now());
         const jobs = await this.store.leaseDue(
             this.now(),
             limit,

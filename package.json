@@ -52,7 +52,9 @@
     "prepare": "husky",
     "prepublishOnly": "pnpm validate",
     "generate:server-json": "node --experimental-strip-types scripts/generate-server-json.ts",
-    "commit": "node scripts/commit-all.mjs"
+    "commit": "node scripts/commit-all.mjs",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate"
   },
   "keywords": [
     "mcp",
@@ -86,6 +88,7 @@
   "devDependencies": {
     "@commitlint/cli": "20.5.3",
     "@commitlint/config-conventional": "20.5.3",
+    "@electric-sql/pglite": "0.6.1",
     "@eslint/js": "10.0.1",
     "@semantic-release/changelog": "6.0.3",
     "@semantic-release/exec": "7.1.0",
@@ -93,6 +96,7 @@
     "@semantic-release/github": "12.0.6",
     "@types/node": "25.6.0",
     "conventional-changelog-conventionalcommits": "9.3.1",
+    "drizzle-kit": "0.31.10",
     "eslint": "10.3.0",
     "eslint-config-prettier": "10.1.8",
     "eslint-plugin-zod": "3.12.0",
