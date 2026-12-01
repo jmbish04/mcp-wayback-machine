@@ -1,0 +1,100 @@
+import hashlib
+import json
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from wayback_store.app import create_app
+
+TOKEN = "t" * 32
+H = {"Authorization": f"Bearer {TOKEN}"}
+
+
+@pytest.fixture
+def client(tmp_path: Path):
+    def fake_convert(raw: Path, media_type: str) -> str:
+        if media_type == "application/x-broken":
+            raise RuntimeError("boom")
+        if media_type == "application/json":
+            raise ValueError("unsupported media type application/json")
+        return "# converted\n" + raw.read_text()
+
+    return TestClient(create_app(tmp_path, TOKEN, converter=fake_convert)), tmp_path
+
+
+def test_refuses_to_start_without_token(tmp_path):
+    with pytest.raises(ValueError):
+        create_app(tmp_path, "")
+
+
+def test_auth_required(client):
+    c, _ = client
+    rid = str(uuid.uuid4())
+    assert c.put(f"/results/{rid}/0", content=b"x").status_code == 401
+    assert c.put(f"/results/{rid}/0", content=b"x", headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+
+def test_result_roundtrip_and_containment(client):
+    c, root = client
+    rid = str(uuid.uuid4())
+    r = c.put(f"/results/{rid}/2", content=b"hello", headers=H)
+    assert r.status_code == 201
+    body = r.json()
+    assert body["byteSize"] == 5
+    assert body["sha256"] == hashlib.sha256(b"hello").hexdigest()
+    assert body["diskLocation"] == str(root.resolve() / "results" / rid[:2] / rid / "2.bin")
+    assert c.get("/results", params={"location": body["diskLocation"]}, headers=H).content == b"hello"
+    assert c.get("/results", params={"location": "/etc/passwd"}, headers=H).status_code == 400
+    assert c.get("/results", params={"location": body["diskLocation"] + "/../../../../x"}, headers=H).status_code == 400
+    assert c.put("/results/not-a-uuid/0", content=b"x", headers=H).status_code == 400
+    assert c.delete("/results", params={"location": body["diskLocation"]}, headers=H).status_code == 204
+    assert c.get("/results", params={"location": body["diskLocation"]}, headers=H).status_code == 404
+
+
+def test_convert_writes_ai_copy_beside_raw(client):
+    c, _ = client
+    rid = str(uuid.uuid4())
+    loc = c.put(f"/results/{rid}/0", content=b"<h1>x</h1>", headers=H).json()["diskLocation"]
+    r = c.post("/convert", json={"diskLocation": loc, "mediaType": "text/html", "sourceUrl": "https://a/"}, headers=H)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["aiLocation"] == loc.replace("0.bin", "0.ai.md")
+    data = Path(out["aiLocation"]).read_bytes()
+    assert data == b"# converted\n<h1>x</h1>"
+    assert out["aiSha256"] == hashlib.sha256(data).hexdigest()
+    assert out["aiByteSize"] == len(data)
+
+
+def test_convert_errors(client):
+    c, _ = client
+    rid = str(uuid.uuid4())
+    loc = c.put(f"/results/{rid}/0", content=b"x", headers=H).json()["diskLocation"]
+    assert c.post("/convert", json={"diskLocation": loc, "mediaType": "application/x-broken"}, headers=H).status_code == 502
+    assert c.post("/convert", json={"diskLocation": loc, "mediaType": "application/json"}, headers=H).status_code == 415
+    assert c.post("/convert", json={"diskLocation": "/etc/passwd", "mediaType": "text/html"}, headers=H).status_code == 400
+
+
+def test_cache_protocol(client):
+    c, _ = client
+    key = "ab" * 32
+    entry = {"status": 200, "statusText": "OK", "headers": {}, "body": "x", "expiry": time.time() * 1000 + 60_000}
+    assert c.get(f"/cache/{key}", headers=H).status_code == 404
+    assert c.put(f"/cache/{key}", content=json.dumps(entry), headers=H).status_code == 204
+    assert c.get(f"/cache/{key}", headers=H).json()["body"] == "x"
+    expired = dict(entry, expiry=1)
+    assert c.put(f"/cache/{key}", content=json.dumps(expired), headers=H).status_code == 204
+    assert c.get(f"/cache/{key}", headers=H).status_code == 404
+    assert c.put("/cache/../../etc", content="{}", headers=H).status_code in (400, 404)
+    assert c.put(f"/cache/{key}", content="not json", headers=H).status_code == 400
+    assert c.delete("/cache", headers=H).status_code == 204
+
+
+def test_health_has_no_paths(client):
+    c, root = client
+    r = c.get("/health")
+    assert r.status_code == 200
+    assert str(root) not in r.text
+    assert r.json() == {"status": "ok", "components": {"disk": "ok", "docling": "ok"}}
