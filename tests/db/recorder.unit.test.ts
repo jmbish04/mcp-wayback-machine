@@ -190,6 +190,32 @@ describe("PostgresRequestRecorder + queries (PGlite, real migration)", () => {
         );
     });
 
+    it("paging returns every row when timestamps are microseconds apart", async () => {
+        for (let i = 0; i < 9; i++) {
+            const id = await rec.begin({
+                origin: "mcp",
+                operation: `p${String(i)}`,
+                searchTerm: null,
+            });
+            // 1 microsecond apart: the column stores milliseconds, ties break on id.
+            await ctx.client.exec(
+                `update wayback.requests set ts = timestamp with time zone '2026-01-01 00:00:00.000001+00' + interval '${String(i)} microseconds' where id = '${id}'`
+            );
+        }
+        const seen = new Set<string>();
+        let cursor: string | undefined;
+        for (let page = 0; page < 10; page++) {
+            const r = await listRequests(ctx.db, {
+                limit: 3,
+                ...(cursor !== undefined ? { cursor } : {}),
+            });
+            for (const x of r.requests) seen.add(x.id);
+            if (r.nextCursor === null) break;
+            cursor = r.nextCursor;
+        }
+        assert.equal(seen.size, 9);
+    });
+
     it("the FK refuses deleting a request that still has results", async () => {
         const id = await rec.begin({
             origin: "mcp",
