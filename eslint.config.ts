@@ -142,7 +142,14 @@ const sharedRules = {
 };
 
 export default defineConfig(
-    { ignores: ["dist/", "node_modules/"] },
+    {
+        ignores: [
+            "dist/",
+            "node_modules/",
+            // Vendored verbatim from system-configs; fixed there, not here.
+            "src/utils/secrets.ts",
+        ],
+    },
 
     // Source and test files — type-checked via tsconfig.json
     {
@@ -164,6 +171,13 @@ export default defineConfig(
             ...sharedRules,
             "zod/consistent-schema-var-name": "off",
         },
+    },
+
+    // Contracts describe values that must pass through byte for byte: OAuth
+    // state and tokens, and diff word segments where whitespace is content.
+    {
+        files: ["src/contracts/**/*.ts", "src/http/kit.ts"],
+        rules: { "zod/prefer-string-schema-with-trim": "off" },
     },
 
     // Test-specific overrides
