@@ -76,6 +76,8 @@ describe("HTTP kit", () => {
         assert.ok(doc.components.securitySchemes.bearerAuth);
         const limit = op.parameters.find((q) => q.name === "limit")!;
         assert.equal(limit.schema.maximum, 200);
+        // 3.1 writes a nullable type as an array; the 3.0 generator does not.
+        assert.match(JSON.stringify(op), /"type":\["string","null"\]/);
     });
 
     it("validates with the same schema it documents", async () => {
