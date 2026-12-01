@@ -14,6 +14,8 @@ import { ClearCache, clearCache } from "./tools/cache.ts";
 import { CompareSnapshots, compareSnapshots } from "./tools/compare.ts";
 import { Health, health } from "./tools/health.ts";
 import type { ToolContext } from "./tools/context.ts";
+import { registerAsyncTools } from "./tools/register-async.ts";
+import type { ServerServices } from "./server-services.ts";
 
 import pkg from "../package.json" with { type: "json" };
 
@@ -31,7 +33,10 @@ function toolResult(success: boolean, text: string) {
     };
 }
 
-export function createServer(ctx: ToolContext): McpServer {
+export function createServer(
+    ctx: ToolContext,
+    services?: ServerServices
+): McpServer {
     const server = new McpServer(
         {
             name: "mcp-wayback-machine",
@@ -269,6 +274,8 @@ export function createServer(ctx: ToolContext): McpServer {
             return toolResult(true, JSON.stringify(result));
         }
     );
+
+    registerAsyncTools(server, ctx, services);
 
     return server;
 }

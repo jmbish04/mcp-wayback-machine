@@ -121,16 +121,17 @@ describe("MCP server integration", () => {
     });
 
     describe("tools/list", () => {
-        it("returns all eight tools", async () => {
+        it("returns all nine tools (get_save_status needs a job service)", async () => {
             const { tools } = await client.listTools();
 
-            assert.equal(tools.length, 8);
+            assert.equal(tools.length, 9);
 
             const names = tools.map((t) => t.name).sort();
             assert.deepStrictEqual(names, [
                 "check_archive_status",
                 "clear_cache",
                 "compare_snapshots",
+                "find_change_timestamp",
                 "get_archived_url",
                 "health",
                 "list_screenshots",
