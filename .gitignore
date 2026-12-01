@@ -38,3 +38,4 @@ Thumbs.db
 .claude/
 CLAUDE.md
 server.json
+.worker-prompt.txt

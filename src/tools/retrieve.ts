@@ -6,7 +6,12 @@
 import * as z from "zod";
 import { AvailabilityResponse } from "../schemas.ts";
 import { HttpError } from "../utils/http.ts";
-import { capContent, HttpUrl, Timestamp } from "../utils/validation.ts";
+import { HttpUrl, Timestamp } from "../utils/validation.ts";
+import {
+    ExtractionParams,
+    renderSnapshot,
+    type RenderedSnapshot,
+} from "./extraction.ts";
 
 import type { ToolContext } from "./context.ts";
 
@@ -25,6 +30,7 @@ export const GetArchivedUrl = z.object({
         description:
             "URL modifier: id_ (raw content, no toolbar), im_ (screenshot image), js_ (JavaScript), cs_ (CSS). Default: id_",
     }),
+    ...ExtractionParams.shape,
 });
 
 export type GetArchivedUrl = z.output<typeof GetArchivedUrl>;
@@ -37,6 +43,7 @@ interface RetrieveResult {
     available?: boolean;
     content?: string;
     contentType?: string;
+    extraction?: RenderedSnapshot["extraction"];
 }
 
 /**
@@ -77,6 +84,7 @@ export async function getArchivedUrl(
             const body = await snapshotResponse.text();
             const contentType =
                 snapshotResponse.headers.get("Content-Type") ?? "text/html";
+            const rendered = renderSnapshot(body, contentType, mod, input);
 
             return {
                 success: true,
@@ -84,8 +92,7 @@ export async function getArchivedUrl(
                 archivedUrl: snapshotUrl,
                 timestamp: ts,
                 available: true,
-                content: capContent(body),
-                contentType,
+                ...rendered,
             };
         }
 
@@ -101,6 +108,7 @@ export async function getArchivedUrl(
                 const body = await directResponse.text();
                 const contentType =
                     directResponse.headers.get("Content-Type") ?? "text/html";
+                const rendered = renderSnapshot(body, contentType, mod, input);
 
                 return {
                     success: true,
@@ -109,8 +117,7 @@ export async function getArchivedUrl(
                     archivedUrl: directUrl,
                     timestamp,
                     available: false,
-                    content: capContent(body),
-                    contentType,
+                    ...rendered,
                 };
             } catch {
                 // Direct fetch also failed
