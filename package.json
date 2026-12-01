@@ -1,6 +1,6 @@
 {
   "name": "mcp-wayback-machine",
-  "mcpName": "io.github.Mearman/mcp-wayback-machine",
+  "mcpName": "io.github.jmbish04/mcp-wayback-machine",
   "version": "3.7.1",
   "description": "MCP server and CLI tool for interacting with the Wayback Machine without API keys",
   "main": "./dist/bin.js",
@@ -51,7 +51,8 @@
     "release:dry": "semantic-release --dry-run",
     "prepare": "husky",
     "prepublishOnly": "pnpm validate",
-    "generate:server-json": "node --experimental-strip-types scripts/generate-server-json.ts"
+    "generate:server-json": "node --experimental-strip-types scripts/generate-server-json.ts",
+    "commit": "node scripts/commit-all.mjs"
   },
   "keywords": [
     "mcp",
@@ -67,7 +68,7 @@
   "license": "CC-BY-NC-SA-4.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Mearman/mcp-wayback-machine.git"
+    "url": "git+https://github.com/jmbish04/mcp-wayback-machine.git"
   },
   "publishConfig": {
     "access": "public",

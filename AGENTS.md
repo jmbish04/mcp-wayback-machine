@@ -27,3 +27,21 @@ in colby-ecosystem, which only stores config. Refresh this block with
 # mcp-wayback-machine
 
 Repo-local agent notes go below the block above.
+
+## Repository & PR guardrails (jmbish04 fork — critical)
+
+This repo is a detached fork of `Mearman/mcp-wayback-machine`. `origin` is
+`jmbish04/mcp-wayback-machine`.
+
+- NEVER open, create, or propose a pull request targeting `Mearman/mcp-wayback-machine`
+  or any upstream/parent repository.
+- NEVER push branches or commits to `Mearman/mcp-wayback-machine`, and never add an
+  `upstream` remote pointing to it.
+- Every PR, branch push, or GitHub operation MUST explicitly target
+  `jmbish04/mcp-wayback-machine` (e.g. `gh pr create --repo jmbish04/mcp-wayback-machine`).
+- Commit with `pnpm run commit -- "<type>: <message>"` (runs `scripts/commit-all.mjs`):
+  it verifies `origin` is jmbish04, blocks Mearman, stages all changes, and fails safely
+  with no message or no changes. Use it instead of raw `git commit`.
+- License is `CC-BY-NC-SA-4.0` (NonCommercial + ShareAlike). Preserve LICENSE and author
+  attribution (Joseph Mearman). Keep the retrofit non-commercial.
+- If the remote or PR target is ever ambiguous, stop and ask before proceeding.
