@@ -14,6 +14,11 @@ import { ClearCache, clearCache } from "./tools/cache.ts";
 import { CompareSnapshots, compareSnapshots } from "./tools/compare.ts";
 import { Health, health } from "./tools/health.ts";
 import { describeExtraction } from "./tools/extraction.ts";
+import {
+    DiscoverSiteStructure,
+    discoverSiteStructure,
+    formatDiscovery,
+} from "./tools/discover.ts";
 import { fenceUntrusted } from "./diff/render.ts";
 import type { ToolContext } from "./tools/context.ts";
 
@@ -277,6 +282,21 @@ export function createServer(ctx: ToolContext): McpServer {
             }
 
             return toolResult(result.success, text);
+        }
+    );
+
+    server.registerTool(
+        "discover_site_structure",
+        {
+            description:
+                "Map the structure of an archived site: every distinct URL the Wayback Machine holds under a domain or path, " +
+                "grouped by host and path prefix with URL counts, capture date ranges and sample URLs. " +
+                "Use it to find which sections of a site exist before retrieving pages. One CDX query; HTML pages with status 200 by default.",
+            inputSchema: DiscoverSiteStructure,
+        },
+        async (args) => {
+            const result = await discoverSiteStructure(args, ctx);
+            return toolResult(result.success, formatDiscovery(result));
         }
     );
 
