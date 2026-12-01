@@ -29,7 +29,7 @@
     "build": "turbo run _build",
     "dev": "node --watch src/bin.ts",
     "dev:worker": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "pnpm run migrate && wrangler deploy",
     "start": "node dist/bin.js",
     "_typecheck": "tsc --noEmit",
     "_lint": "eslint --cache",
@@ -52,7 +52,9 @@
     "prepare": "husky",
     "prepublishOnly": "pnpm validate",
     "generate:server-json": "node --experimental-strip-types scripts/generate-server-json.ts",
-    "commit": "node scripts/commit-all.mjs"
+    "commit": "node scripts/commit-all.mjs",
+    "migrate": "wrangler d1 migrations apply DB --remote",
+    "migrate:local": "wrangler d1 migrations apply DB --local"
   },
   "keywords": [
     "mcp",
@@ -75,11 +77,17 @@
     "provenance": true
   },
   "dependencies": {
+    "@hono/zod-openapi": "1.6.3",
     "@modelcontextprotocol/sdk": "1.29.0",
     "commander": "14.0.3",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.20",
+    "node-html-parser": "9.0.7",
+    "postgres": "3.4.9",
     "zod": "4.4.2"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20261123.1",
     "@commitlint/cli": "20.5.3",
     "@commitlint/config-conventional": "20.5.3",
     "@eslint/js": "10.0.1",

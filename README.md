@@ -192,24 +192,44 @@ wayback save https://example.com
 
 ### As a Cloudflare Worker
 
-Deploy the MCP server as a stateless Cloudflare Worker. Runs on the **free tier** with no paid bindings — all persistent state uses the [Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) which has no published daily limits.
+<img src="public/logo.svg" width="48" alt="mcp-wayback-machine logo: a clock with a rewind arrow">
+
+The hosted Worker serves one surface behind one auth gate:
+
+| Path | Auth | What |
+|---|---|---|
+| `/mcp`, and `POST /` for older clients | required | MCP over Streamable HTTP (stateless) |
+| `/api/tools/<tool>` | required | REST mirror of every MCP tool, same Zod schemas |
+| `/openapi.json` | public | OpenAPI 3.1, generated per request from the route schemas |
+| `/scalar`, `/swagger` | public | API reference UIs bound to `/openapi.json` |
+| `/oauth/*`, `/.well-known/oauth-*` | public | OAuth 2.1 for Claude and other MCP clients |
+| `/health` | public | Component names and states only |
 
 ```bash
-pnpm add -D wrangler
-wrangler deploy
+pnpm run deploy        # applies D1 migrations, then wrangler deploy
 ```
 
-The Worker uses the SDK's `StreamableHTTPServerTransport` in stateless mode (no session IDs), so each request is independent and cold starts are handled gracefully.
+**Authentication.** Send `Authorization: Bearer <credential>`, where the credential is one of:
 
-**Environment variables** (set via `wrangler secret put`):
+- `WORKER_API_KEY`, bound from the Cloudflare Secret Store (`[[secrets_store_secrets]]` in `wrangler.toml`);
+- `MCP_AUTH_TOKEN`, the pre-OAuth token, still accepted when set (`wrangler secret put MCP_AUTH_TOKEN`);
+- an OAuth access token issued by this Worker.
 
-| Variable | Required | Purpose |
+The Worker fails closed: when neither key resolves, every gated path answers `503`. A `401` carries `WWW-Authenticate` with `resource_metadata`, which starts the OAuth flow in MCP clients.
+
+**Connecting Claude (OAuth 2.1).** Add `https://<your-worker>/mcp` as a custom connector. Claude registers itself (dynamic client registration), then opens a sign-in page that asks for a **passcode** and names the host that will receive the grant. The passcode is the `WORKER_API_KEY` value. PKCE with S256 is required, authorization codes are single use (recorded in D1), and the access token is valid for 365 days.
+
+**Revoking access.** Every OAuth client id, code and token is signed with a key derived from `WORKER_API_KEY` (HKDF, specific to this project and bound to `PUBLIC_ORIGIN`). Rotating `WORKER_API_KEY` in the Secret Store therefore revokes every grant at once; there is no per-client revocation. Each Worker isolate caches the key it read for its lifetime, so a rotation takes effect as isolates recycle (normally within minutes); redeploying the Worker makes it immediate.
+
+**Configuration** (`wrangler.toml`):
+
+| Setting | Required | Purpose |
 |---|---|---|
-| `WAYBACK_ACCESS_KEY` | No | Fallback IA S3 credentials for higher SPN2 rate limits |
-| `WAYBACK_SECRET_KEY` | No | Fallback IA S3 credentials |
-| `MCP_AUTH_TOKEN` | No | Bearer token for client authentication |
-
-When `MCP_AUTH_TOKEN` is set, clients must send `Authorization: Bearer <token>`. When absent, the Worker accepts unauthenticated requests.
+| `PUBLIC_ORIGIN` var | Yes | OAuth issuer and audience, icon base URL. Without it the Worker answers 503 |
+| `WORKER_API_KEY` Secret Store binding | Yes, or `MCP_AUTH_TOKEN` | Bearer key, OAuth passcode, signing-key source |
+| `DB` D1 binding | For OAuth | Single-use authorization codes (and async save jobs) |
+| `ASSETS` | No | Icons from `public/` |
+| `WAYBACK_ACCESS_KEY` / `WAYBACK_SECRET_KEY` secrets | No | IA S3 credentials for higher SPN2 rate limits |
 
 **Per-request credentials.** Clients can pass their own IA S3 credentials on each request via HTTP headers, overriding the server's environment variables:
 
@@ -228,7 +248,7 @@ This lets multiple users share a single Worker deployment while each using their
 |---|---|---|
 | Caching | `DiskCacheBackend` (OS cache dir) | `CacheApiBackend` (`caches.open()`) |
 | Rate limiting | `InMemoryRateLimiter` | `CacheApiRateLimiter` |
-| Auth | None | `StaticTokenAuthProvider` (optional) |
+| Auth | None | `WaybackAuthenticator`: `WORKER_API_KEY`, `MCP_AUTH_TOKEN` or OAuth token (required) |
 | Credentials | Environment variables | Request headers, then environment variables |
 
 ## Quick examples
@@ -264,7 +284,7 @@ Archive a URL to the Wayback Machine using the SPN2 API.
 
 ### `get_archived_url`
 
-Retrieve an archived snapshot's content and metadata.
+Retrieve an archived snapshot's content and metadata. HTML is returned as clean Markdown by default: the Wayback toolbar, playback scripts, rewritten URLs and page chrome are removed. On real archived pages this cut the size by 76.5% (a Wikipedia article) and 83.2% (a blog index).
 
 <details>
 <summary>Parameters</summary>
@@ -274,6 +294,13 @@ Retrieve an archived snapshot's content and metadata.
 | `url` | Yes | The URL to retrieve |
 | `timestamp` | No | Specific timestamp (`YYYYMMDDhhmmss`) or `"latest"` |
 | `modifier` | No | URL modifier: `id_` (raw), `im_` (screenshot), `js_` (JS), `cs_` (CSS) |
+| `format` | No | `markdown` (default), `text`, `html` (cleaned) or `raw` (unmodified) |
+| `selector` | No | CSS selector; only matching elements are returned |
+| `headingsOnly` | No | Return the h1-h6 outline instead of the content |
+| `keepBoilerplate` | No | Keep nav, header, footer and sidebar (default false; true with a selector) |
+| `includeImages` | No | Emit images as Markdown images (default: alt text only) |
+| `maxTokens` / `maxBytes` | No | Split the output into chunks of this size (tokens estimated as bytes / 4) |
+| `chunkIndex` | No | Zero-based chunk to return |
 
 </details>
 
@@ -330,7 +357,7 @@ List available screenshots for a URL.
 
 ### `compare_snapshots`
 
-Compare two archived snapshots of a URL. Fetches the raw content of both and provides a visual diff URL.
+Compare two archived snapshots of a URL. Returns a block-level semantic diff of the readable text (Markdown), so markup churn, Wayback rewrite timestamps and tracking parameters are not reported as change. Changed paragraphs show word-level edits as `[-old-]{+new+}`. Also provides the Wayback Changes visual diff URL.
 
 <details>
 <summary>Parameters</summary>
@@ -340,6 +367,31 @@ Compare two archived snapshots of a URL. Fetches the raw content of both and pro
 | `url` | Yes | The URL to compare snapshots for |
 | `timestampA` | No | First timestamp. Defaults to oldest available. |
 | `timestampB` | No | Second timestamp. Defaults to newest available. |
+| `mode` | No | `diff` (default), `full` (both contents) or `both` |
+| `format` | No | `markdown` (default), `text` or `raw` |
+| `selector` | No | CSS selector to compare only part of the page |
+| `keepBoilerplate` | No | Include nav, header, footer and sidebar text |
+| `context` | No | Unchanged blocks shown around each change (default 1) |
+
+</details>
+
+### `discover_site_structure`
+
+Map what the Wayback Machine holds for a site: every distinct archived URL under a domain or path, grouped by host and path prefix, with URL counts, capture date ranges and sample URLs. One CDX query; HTML pages with status 200 by default. Large sites can take the CDX index over 20 seconds, so narrow the path or dates when the call times out.
+
+<details>
+<summary>Parameters</summary>
+
+| Parameter | Required | Description |
+|---|---|---|
+| `url` | Yes | `example.com`, `https://example.com/docs/` or `example.com/blog/*` |
+| `includeSubdomains` | No | Also map subdomains |
+| `depth` | No | Path segments to group by (default 2) |
+| `from` / `to` | No | Capture date range (`YYYYMMDD`) |
+| `htmlOnly` / `successOnly` | No | Filters, both default true |
+| `limit` | No | Distinct URLs to scan (default 2,000) |
+| `maxGroups` | No | Groups returned, largest first (default 100) |
+| `skipMalformed` | No | Skip broken-link artefacts (default true) |
 
 </details>
 

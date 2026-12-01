@@ -142,7 +142,14 @@ const sharedRules = {
 };
 
 export default defineConfig(
-    { ignores: ["dist/", "node_modules/"] },
+    {
+        ignores: [
+            "dist/",
+            "node_modules/",
+            // Vendored verbatim from system-configs; fixed there, not here.
+            "src/utils/secrets.ts",
+        ],
+    },
 
     // Source and test files — type-checked via tsconfig.json
     {
@@ -164,6 +171,13 @@ export default defineConfig(
             ...sharedRules,
             "zod/consistent-schema-var-name": "off",
         },
+    },
+
+    // Contracts describe values that must pass through byte for byte: OAuth
+    // state and tokens, and diff word segments where whitespace is content.
+    {
+        files: ["src/contracts/**/*.ts", "src/http/kit.ts"],
+        rules: { "zod/prefer-string-schema-with-trim": "off" },
     },
 
     // Test-specific overrides
@@ -188,7 +202,7 @@ export default defineConfig(
         languageOptions: {
             parserOptions: {
                 projectService: {
-                    allowDefaultProject: [...configFiles, ...workerFiles],
+                    allowDefaultProject: configFiles,
                 },
                 tsconfigRootDir: import.meta.dirname,
             },
@@ -197,7 +211,10 @@ export default defineConfig(
         rules: sharedRules,
     },
 
-    // Worker files — type-checked via tsconfig.worker.json, linted here
+    // Worker files — linted against tsconfig.worker.json, which adds
+    // @cloudflare/workers-types. The default project cannot serve them: once
+    // tsconfig.json is open, files it excludes fail to parse ("not found by
+    // the project service"), depending on lint order.
     {
         files: workerFiles,
         extends: [
@@ -207,9 +224,8 @@ export default defineConfig(
         ],
         languageOptions: {
             parserOptions: {
-                projectService: {
-                    allowDefaultProject: [...configFiles, ...workerFiles],
-                },
+                projectService: false,
+                project: ["./tsconfig.worker.json"],
                 tsconfigRootDir: import.meta.dirname,
             },
         },

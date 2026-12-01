@@ -118,9 +118,9 @@ describe("E2E — live Wayback Machine API", { skip }, () => {
     });
 
     describe("tools/list", () => {
-        it("returns all seven tools", async () => {
+        it("returns all nine tools", async () => {
             const { tools } = await client.listTools();
-            assert.equal(tools.length, 7);
+            assert.equal(tools.length, 9);
         });
     });
 
