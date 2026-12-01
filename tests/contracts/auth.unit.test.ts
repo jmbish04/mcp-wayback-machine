@@ -105,6 +105,12 @@ describe("auth contract", () => {
             ClientRegistration.safeParse({ redirect_uris: [] }).success,
             false
         );
+        // client_id carries these, so an unbounded URI is an unbounded id.
+        const long = `https://a.example/${"x".repeat(2_048)}`;
+        assert.equal(
+            ClientRegistration.safeParse({ redirect_uris: [long] }).success,
+            false
+        );
     });
 
     it("matches redirects exactly, except a loopback port", () => {

@@ -99,7 +99,8 @@ Existing tables considered: the repo has none. Maestro's `agent_token_usage` and
 5. Retention is 365 days. The purge runs on the LXC and deletes in this order: AI file, raw file, `results` row, `requests` row. The foreign key refuses any other order.
 6. `disk_location` and `ai_location` are absolute paths under the storage root. The store builds them from ids, never from a URL. It rejects a path that resolves outside the root.
 7. This project uses its own database role and its own Hyperdrive config. Hyperdrive `76037228db004897addf4c150279dc37` belongs to colby-maestro production. Never bind it here.
-8. Listing is keyset paging over `(ts, id)` descending. The `searchTerm` filter is an exact match.
+8. Listing is keyset paging over `(ts, id)` descending. Timestamps have precision 3, so a cursor built from a JS Date is exact. A malformed cursor is a 400. The `searchTerm` filter is an exact match.
+9. Recorded results come from structured tool output, never from text scraped out of the rendered answer. The fence is for the model and may change.
 
 ## 2. HTTP routes
 
@@ -138,10 +139,11 @@ Existing tables considered: the repo has none. Maestro's `agent_token_usage` and
 3. `client_id` is a signed `ClientClaims`, so registration is stateless and `redirectMatches` still checks the registered list.
 4. A code binds `client_id`, `redirect_uri` and `code_challenge`. `/oauth/token` checks all three, then calls `CodeReplayGuard.consume`. Verify first: a wrong verifier must not burn the code.
 5. The access token lives `ACCESS_TOKEN_TTL_SECONDS`. `expires_in` and `exp` come from that one constant.
-6. The sign-in page says "Passcode" and names the redirect host. It never names the key. It sends `frame-ancestors 'none'` and `Cache-Control: no-store`.
+6. The sign-in page says "Passcode" and names the redirect host. It never names the key. It sends `frame-ancestors 'none'` and `Cache-Control: no-store`. Its CSP `form-action` lists `'self'` and the redirect's origin: Chrome applies `form-action` to the redirect after the POST, so `'self'` alone blocks every client.
 7. Rate-limit failed passcodes.
 8. Rotating `WORKER_API_KEY` revokes every grant. That is the revocation path, and the README says so.
-9. Metadata advertises `S256`, `authorization_code`, and token auth method `none`. Serve `/.well-known/oauth-protected-resource/mcp` as well as the bare path.
+9. Metadata advertises `S256`, `authorization_code`, and token auth method `none`. The bare `/.well-known/oauth-protected-resource` names `origin` as its resource. The `/mcp` one names `origin/mcp`. A client compares the resource with its own URL, so one value cannot serve both.
+10. `resource`, when sent, must be `origin` or `origin/mcp`. Anything else is `invalid_target`.
 
 ## 4. Async SPN2
 

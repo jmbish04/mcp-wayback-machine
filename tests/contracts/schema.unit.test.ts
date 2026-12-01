@@ -40,6 +40,24 @@ describe("Postgres schema", () => {
     });
 });
 
+describe("Postgres timestamps", () => {
+    it("match JS Date precision, so a cursor round-trips", () => {
+        const times = [requests, results].flatMap((t) =>
+            pgConfig(t).columns.filter((c) =>
+                c.getSQLType().startsWith("timestamp")
+            )
+        );
+        assert.equal(times.length, 3);
+        for (const c of times) {
+            assert.equal(
+                c.getSQLType(),
+                "timestamp (3) with time zone",
+                c.name
+            );
+        }
+    });
+});
+
 describe("D1 schema", () => {
     it("gives every table an indexed expiry", () => {
         for (const table of [saveJobs, oauthConsumedCodes]) {

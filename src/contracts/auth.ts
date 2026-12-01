@@ -67,6 +67,7 @@ export function redirectMatches(
 
 export const RedirectUri = z
     .string()
+    .max(2_048)
     .refine(isAllowedRedirect, "redirect_uri must be https or http loopback");
 
 /** RFC 7591 dynamic client registration body. Unknown keys are dropped. */
