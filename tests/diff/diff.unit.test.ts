@@ -22,6 +22,15 @@ import { myers } from "../../src/diff/myers.ts";
 import { compareSnapshots } from "../../src/tools/compare.ts";
 import { fakeFetch, testContext } from "../helpers.ts";
 
+/**
+ * The contract bound is 1 second. Coverage instrumentation slows every
+ * line by roughly 2x (measured 1,365 ms under --experimental-test-coverage),
+ * so the coverage run allows 3 seconds; the plain test run enforces 1.
+ */
+const BOUND_MS = process.execArgv.some((a) => a.includes("test-coverage"))
+    ? 3_000
+    : 1_000;
+
 /** Deterministic PRNG so property failures reproduce. */
 function rng(seed: number): () => number {
     let s = seed >>> 0;
@@ -238,7 +247,7 @@ describe("diffBlocks properties", () => {
             const t0 = performance.now();
             const result = fn();
             const ms = performance.now() - t0;
-            assert.ok(ms < 1000, `took ${String(Math.round(ms))}ms`);
+            assert.ok(ms < BOUND_MS, `took ${String(Math.round(ms))}ms`);
             return result;
         };
         const d = timed(() => diffBlocks(before, after));

@@ -202,7 +202,7 @@ export default defineConfig(
         languageOptions: {
             parserOptions: {
                 projectService: {
-                    allowDefaultProject: [...configFiles, ...workerFiles],
+                    allowDefaultProject: configFiles,
                 },
                 tsconfigRootDir: import.meta.dirname,
             },
@@ -211,7 +211,10 @@ export default defineConfig(
         rules: sharedRules,
     },
 
-    // Worker files — type-checked via tsconfig.worker.json, linted here
+    // Worker files — linted against tsconfig.worker.json, which adds
+    // @cloudflare/workers-types. The default project cannot serve them: once
+    // tsconfig.json is open, files it excludes fail to parse ("not found by
+    // the project service"), depending on lint order.
     {
         files: workerFiles,
         extends: [
@@ -221,9 +224,8 @@ export default defineConfig(
         ],
         languageOptions: {
             parserOptions: {
-                projectService: {
-                    allowDefaultProject: [...configFiles, ...workerFiles],
-                },
+                projectService: false,
+                project: ["./tsconfig.worker.json"],
                 tsconfigRootDir: import.meta.dirname,
             },
         },

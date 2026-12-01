@@ -11,9 +11,6 @@ importers:
 
   .:
     dependencies:
-      '@hono/swagger-ui':
-        specifier: 0.6.2
-        version: 0.6.2(hono@4.13.20)
       '@hono/zod-openapi':
         specifier: 1.6.3
         version: 1.6.3(hono@4.13.20)(zod@4.4.2)
@@ -25,7 +22,7 @@ importers:
         version: 14.0.3
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(@cloudflare/workers-types@4.20260525.1)(postgres@3.4.9)
+        version: 0.45.4(@cloudflare/workers-types@5.20261123.1)(postgres@3.4.9)
       hono:
         specifier: 4.13.20
         version: 4.13.20
@@ -39,6 +36,9 @@ importers:
         specifier: 4.4.2
         version: 4.4.2
     devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 5.20261123.1
+        version: 5.20261123.1
       '@commitlint/cli':
         specifier: 20.5.3
         version: 20.5.3(@types/node@25.6.0)(conventional-commits-filter@5.0.0)(conventional-commits-parser@6.4.0)(typescript@6.0.3)
@@ -101,7 +101,7 @@ importers:
         version: 8.59.1(eslint@10.3.0(jiti@2.6.1))(typescript@6.0.3)
       wrangler:
         specifier: 4.94.0
-        version: 4.94.0(@cloudflare/workers-types@4.20260525.1)
+        version: 4.94.0(@cloudflare/workers-types@5.20261123.1)
 
 packages:
 
@@ -173,8 +173,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@cloudflare/workers-types@4.20260525.1':
-    resolution: {integrity: sha512-vQSjvQINGx2i3dovvVyszew4HU3+82eAuD2ryNmedBIzLcLwluKsnPLTAuL4FDVRyz+MikQEihEBsUmcTElEVQ==}
+  '@cloudflare/workers-types@5.20261123.1':
+    resolution: {integrity: sha512-T5ZYVByysoCFgJytSwsGBLS0ebNhxFYLSbsERdVZ04YErfmpBGlvYErvUmKT+mjNR/xAl4fxCedpjqLgYIyWSg==}
 
   '@colors/colors@1.5.0':
     resolution: {integrity: sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ==}
@@ -468,11 +468,6 @@ packages:
     engines: {node: '>=18.14.1'}
     peerDependencies:
       hono: ^4
-
-  '@hono/swagger-ui@0.6.2':
-    resolution: {integrity: sha512-EDLlBS+LwpAhhh5K45YH85Yyk9GJuD2E7rKdjTZsBObksXaBz+8jPsen5XZqOS9unw6H1CDq0LKzp0c51K6lsA==}
-    peerDependencies:
-      hono: '>=4.0.0'
 
   '@hono/zod-openapi@1.6.3':
     resolution: {integrity: sha512-VYR82Y60plu8g3pN60OUXMVKpmxh3R04Qs++3DY9vtwZ9/sA/BRY0PcRIR+Z37/3itWtM7pYwT9bKiH9JhqV6Q==}
@@ -3055,8 +3050,7 @@ snapshots:
   '@cloudflare/workerd-windows-64@1.20260521.1':
     optional: true
 
-  '@cloudflare/workers-types@4.20260525.1':
-    optional: true
+  '@cloudflare/workers-types@5.20261123.1': {}
 
   '@colors/colors@1.5.0':
     optional: true
@@ -3302,10 +3296,6 @@ snapshots:
       levn: 0.4.1
 
   '@hono/node-server@1.19.14(hono@4.13.20)':
-    dependencies:
-      hono: 4.13.20
-
-  '@hono/swagger-ui@0.6.2(hono@4.13.20)':
     dependencies:
       hono: 4.13.20
 
@@ -4165,9 +4155,9 @@ snapshots:
     dependencies:
       is-obj: 2.0.0
 
-  drizzle-orm@0.45.4(@cloudflare/workers-types@4.20260525.1)(postgres@3.4.9):
+  drizzle-orm@0.45.4(@cloudflare/workers-types@5.20261123.1)(postgres@3.4.9):
     optionalDependencies:
-      '@cloudflare/workers-types': 4.20260525.1
+      '@cloudflare/workers-types': 5.20261123.1
       postgres: 3.4.9
 
   dunder-proto@1.0.1:
@@ -5647,7 +5637,7 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20260521.1
       '@cloudflare/workerd-windows-64': 1.20260521.1
 
-  wrangler@4.94.0(@cloudflare/workers-types@4.20260525.1):
+  wrangler@4.94.0(@cloudflare/workers-types@5.20261123.1):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.0
       '@cloudflare/unenv-preset': 2.16.1(unenv@2.0.0-rc.24)(workerd@1.20260521.1)
@@ -5659,7 +5649,7 @@ snapshots:
       unenv: 2.0.0-rc.24
       workerd: 1.20260521.1
     optionalDependencies:
-      '@cloudflare/workers-types': 4.20260525.1
+      '@cloudflare/workers-types': 5.20261123.1
       fsevents: 2.3.3
     transitivePeerDependencies:
       - bufferutil

@@ -38,11 +38,43 @@ function toolResult(success: boolean, text: string) {
     };
 }
 
-export function createServer(ctx: ToolContext): McpServer {
+/**
+ * Optional services for the server. Engineer A extends this interface with
+ * storage and job services; `publicOrigin` is the hosted deployment's origin.
+ */
+export interface ServerServices {
+    /** Hosted origin, used for absolute same-origin serverInfo icon URLs. */
+    publicOrigin?: string;
+}
+
+/** serverInfo.icons: PNG first (clients MUST support it), SVG second. */
+export function serverIcons(origin: string) {
+    return [
+        {
+            src: `${origin}/icon-128.png`,
+            mimeType: "image/png",
+            sizes: ["128x128"],
+        },
+        {
+            src: `${origin}/favicon.svg`,
+            mimeType: "image/svg+xml",
+            sizes: ["any"],
+        },
+    ];
+}
+
+export function createServer(
+    ctx: ToolContext,
+    services: ServerServices = {}
+): McpServer {
     const server = new McpServer(
         {
             name: "mcp-wayback-machine",
+            title: "Wayback Machine",
             version: VERSION,
+            ...(services.publicOrigin === undefined
+                ? {}
+                : { icons: serverIcons(services.publicOrigin) }),
         },
         {
             capabilities: {

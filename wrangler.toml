@@ -5,33 +5,48 @@ main = "src/worker.ts"
 compatibility_date = "2025-05-01"
 compatibility_flags = ["nodejs_compat"]
 
-# No KV or Durable Object bindings required.
-# All persistent state uses the Cache API (caches global) which has no
-# published daily limits on the free tier.
+# OAuth issuer and audience, and the base for serverInfo icon URLs.
+# Configured, never derived from the Host header (contracts.md section 3).
+[vars]
+PUBLIC_ORIGIN = "https://mcp-wayback-machine.hacolby.workers.dev"
 
-# Optional: IA S3 credentials for higher SPN2 rate limits.
-# Set via `wrangler secret put WAYBACK_ACCESS_KEY` etc.
-#
-# Optional: Bearer token for MCP client authentication.
-# When set, clients must send `Authorization: Bearer <token>`.
-# Set via `wrangler secret put MCP_AUTH_TOKEN`.
-# When absent, the Worker accepts unauthenticated requests.
-#
-# WAYBACK_ACCESS_KEY = ""
-# WAYBACK_SECRET_KEY = ""
-# MCP_AUTH_TOKEN = ""
+# Bearer key for MCP and the REST API, and the OAuth passcode. The HMAC
+# signing key is derived from it (HKDF), so rotating it revokes every grant.
+# Read through src/utils/secrets.ts: a Secret Store binding is an object.
+[[secrets_store_secrets]]
+binding = "WORKER_API_KEY"
+store_id = "8c42fa70938644e0a8a109744467375f"
+secret_name = "WORKER_API_KEY"
 
+# Coordination state only: single-use OAuth codes and save jobs, both purged
+# by expires_at. Never result bytes, request history or credentials.
+[[d1_databases]]
+binding = "DB"
+database_name = "mcp-wayback-machine"
+database_id = "459344fd-a142-4f53-9eef-f3be4124d898"
+migrations_dir = "migrations/d1"
+
+# Icons. run_worker_first keeps every path behind the Worker's auth gate;
+# the icon routes fetch from this binding explicitly.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+# Optional, set with `wrangler secret put`:
+# WAYBACK_ACCESS_KEY / WAYBACK_SECRET_KEY: IA S3 keys for higher SPN2 limits.
+# MCP_AUTH_TOKEN: pre-M5 bearer token, still accepted when set.
+
+# Observability bills by the byte from 2026-12-01: logs on without the
+# per-request invocation event, full sampling so every error is kept,
+# traces off (turn on only while debugging).
 [observability]
-enabled = false
-head_sampling_rate = 1
+enabled = true
 
 [observability.logs]
 enabled = true
+invocation_logs = false
 head_sampling_rate = 1
-persist = true
-invocation_logs = true
 
 [observability.traces]
-enabled = true
-persist = true
-head_sampling_rate = 1
+enabled = false
