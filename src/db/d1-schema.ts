@@ -15,7 +15,6 @@ import {
     integer,
     sqliteTable,
     text,
-    uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 import { CREDENTIAL_SOURCES, SAVE_JOB_STATES } from "../contracts/spn2.ts";
 
@@ -55,7 +54,6 @@ export const saveJobs = sqliteTable(
     (t) => [
         index("save_jobs_due_idx").on(t.state, t.nextRunAt),
         index("save_jobs_expires_idx").on(t.expiresAt),
-        uniqueIndex("save_jobs_spn2_job_id_uq").on(t.spn2JobId),
         check(
             "save_jobs_succeeded_has_url",
             sql`${t.state} <> 'succeeded' or ${t.archivedUrl} is not null`

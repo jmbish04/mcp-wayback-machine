@@ -15,10 +15,10 @@ import {
 export const RequestView = z.object({
     id: z.uuid(),
     origin: z.enum(REQUEST_ORIGINS),
-    operation: z.string().trim(),
-    searchTerm: z.string().trim().nullable(),
+    operation: z.string(),
+    searchTerm: z.string().nullable(),
     status: z.enum(REQUEST_STATUSES),
-    error: z.string().trim().nullable(),
+    error: z.string().nullable(),
     ts: z.iso.datetime(),
     completedAt: z.iso.datetime().nullable(),
 });
@@ -28,18 +28,18 @@ export const ResultView = z.object({
     id: z.uuid(),
     requestId: z.uuid(),
     ordinal: z.int().nonnegative(),
-    sourceUrl: z.string().trim(),
-    snapshotTimestamp: z.string().trim().nullable(),
-    mediaType: z.string().trim(),
+    sourceUrl: z.string(),
+    snapshotTimestamp: z.string().nullable(),
+    mediaType: z.string(),
     byteSize: z.int().nonnegative(),
-    sha256: z.string().trim(),
-    diskLocation: z.string().trim(),
+    sha256: z.string(),
+    diskLocation: z.string(),
     aiStatus: z.enum(AI_STATUSES),
-    aiLocation: z.string().trim().nullable(),
-    aiMediaType: z.string().trim().nullable(),
+    aiLocation: z.string().nullable(),
+    aiMediaType: z.string().nullable(),
     aiByteSize: z.int().nonnegative().nullable(),
-    aiSha256: z.string().trim().nullable(),
-    aiError: z.string().trim().nullable(),
+    aiSha256: z.string().nullable(),
+    aiError: z.string().nullable(),
     createdAt: z.iso.datetime(),
 });
 export type ResultView = z.output<typeof ResultView>;
@@ -51,14 +51,14 @@ export const ListRequestsQuery = z.object({
     searchTerm: z.string().trim().min(1).optional(),
     limit: z.coerce.number().int().min(1).max(200).default(50),
     /** Opaque; from the previous page's nextCursor. */
-    cursor: z.string().trim().min(1).optional(),
+    cursor: z.string().min(1).optional(),
 });
 export type ListRequestsQuery = z.output<typeof ListRequestsQuery>;
 
 export const RequestPage = z.object({
     requests: z.array(RequestView),
     /** NULL means this is the last page. */
-    nextCursor: z.string().trim().nullable(),
+    nextCursor: z.string().nullable(),
 });
 export type RequestPage = z.output<typeof RequestPage>;
 

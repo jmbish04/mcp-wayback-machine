@@ -54,9 +54,11 @@ export const requests = wayback.table(
         completedAt: timestamp("completed_at", { withTimezone: true }),
     },
     (t) => [
-        index("requests_ts_idx").on(t.ts.desc(), t.id.desc()),
-        index("requests_origin_ts_idx").on(t.origin, t.ts.desc(), t.id.desc()),
-        index("requests_search_term_idx").on(t.searchTerm),
+        // Plain ascending: ORDER BY ts DESC, id DESC is a backward scan. Drizzle's
+        // .desc() emits NULLS LAST, which does not match that ORDER BY.
+        index("requests_ts_idx").on(t.ts, t.id),
+        index("requests_origin_ts_idx").on(t.origin, t.ts, t.id),
+        index("requests_search_term_ts_idx").on(t.searchTerm, t.ts, t.id),
         check("requests_operation_not_blank", sql`btrim(${t.operation}) <> ''`),
         check(
             "requests_search_term_not_blank",

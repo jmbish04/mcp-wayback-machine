@@ -28,6 +28,8 @@ const allSourceFiles = globSync("src/**/*.ts", {
         "src/worker.ts",
         "src/utils/cache-cache-api.ts",
         "src/utils/rate-limit-cache-api.ts",
+        // Vendored verbatim; tested at its source
+        "src/utils/secrets.ts",
     ],
 });
 

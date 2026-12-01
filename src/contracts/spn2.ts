@@ -116,7 +116,7 @@ export const SaveJobView = z.discriminatedUnion("status", [
         jobId: z.uuid(),
         url: HttpUrl,
         errorCode: z.enum(SAVE_JOB_ERROR_CODES),
-        message: z.string().trim(),
+        message: z.string(),
     }),
 ]);
 export type SaveJobView = z.output<typeof SaveJobView>;
