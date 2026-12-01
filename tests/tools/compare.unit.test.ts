@@ -25,6 +25,7 @@ describe("compareSnapshots", () => {
                 url: "https://example.com",
                 timestampA: "20230101120000",
                 timestampB: "20240101120000",
+                mode: "both",
             },
             ctx
         );

@@ -6,13 +6,10 @@
 import * as z from "zod";
 import { CdxResponse } from "../schemas.ts";
 import { HttpError } from "../utils/http.ts";
-import {
-    capContent,
-    formatTimestamp,
-    HttpUrl,
-    Timestamp,
-} from "../utils/validation.ts";
+import { formatTimestamp, HttpUrl, Timestamp } from "../utils/validation.ts";
 import type { ToolContext } from "./context.ts";
+import { diffTexts, type DiffStats } from "../diff/index.ts";
+import { renderSnapshot, type ExtractionParams } from "./extraction.ts";
 
 export const CompareSnapshots = z.object({
     url: HttpUrl.meta({ description: "The URL to compare snapshots for" }),
@@ -23,6 +20,26 @@ export const CompareSnapshots = z.object({
     timestampB: Timestamp.optional().meta({
         description:
             "Second timestamp (YYYYMMDDhhmmss). Defaults to newest available.",
+    }),
+    mode: z.enum(["diff", "full", "both"]).optional().meta({
+        description:
+            'What to return: "diff" (default; unified diff of the readable text only), "full" (both snapshots in full), or "both".',
+    }),
+    format: z.enum(["markdown", "text", "raw"]).optional().meta({
+        description:
+            'Representation compared and returned: "markdown" (default; Wayback toolbar, scripts and page chrome removed), "text", or "raw" (original HTML, so markup changes count as changes).',
+    }),
+    selector: z.string().trim().min(1).max(500).optional().meta({
+        description:
+            'CSS selector to compare only part of the page, e.g. "main", "#pricing table".',
+    }),
+    keepBoilerplate: z.boolean().optional().meta({
+        description:
+            "Include navigation, header, footer and sidebar text in the comparison. Default false.",
+    }),
+    context: z.int().min(0).max(20).optional().meta({
+        description:
+            "Unchanged lines shown around each change in the diff. Default 2.",
     }),
 });
 
@@ -42,6 +59,12 @@ interface CompareResult {
     changesUrl?: string;
     contentA?: string;
     contentB?: string;
+    format?: "markdown" | "text" | "raw";
+    identical?: boolean;
+    diff?: string;
+    diffTruncated?: boolean;
+    diffTimedOut?: boolean;
+    diffStats?: DiffStats;
 }
 
 /**
@@ -54,6 +77,8 @@ export async function compareSnapshots(
     ctx: ToolContext
 ): Promise<CompareResult> {
     const { url, timestampA, timestampB } = input;
+    const mode = input.mode ?? "diff";
+    const format = input.format ?? "markdown";
 
     try {
         // If both timestamps provided, fetch both snapshots directly.
@@ -68,10 +93,38 @@ export async function compareSnapshots(
                 ctx.fetch(snapshotBUrl),
             ]);
 
-            const [contentA, contentB] = await Promise.all([
+            const [bodyA, bodyB] = await Promise.all([
                 responseA.text(),
                 responseB.text(),
             ]);
+            const params: ExtractionParams = { format };
+            if (input.selector !== undefined) params.selector = input.selector;
+            if (input.keepBoilerplate !== undefined)
+                params.keepBoilerplate = input.keepBoilerplate;
+            const typeA = responseA.headers.get("Content-Type") ?? "text/html";
+            const typeB = responseB.headers.get("Content-Type") ?? "text/html";
+            const contentA = renderSnapshot(
+                bodyA,
+                typeA,
+                "id_",
+                params
+            ).content;
+            const contentB = renderSnapshot(
+                bodyB,
+                typeB,
+                "id_",
+                params
+            ).content;
+            const diff =
+                mode === "full"
+                    ? undefined
+                    : diffTexts(
+                          contentA,
+                          contentB,
+                          input.context === undefined
+                              ? {}
+                              : { context: input.context }
+                      );
 
             return {
                 success: true,
@@ -87,8 +140,19 @@ export async function compareSnapshots(
                     url: snapshotBUrl,
                 },
                 changesUrl: `https://web.archive.org/web/changes/${encodeURIComponent(url)}`,
-                contentA: capContent(contentA),
-                contentB: capContent(contentB),
+                format,
+                ...(mode === "diff" ? {} : { contentA, contentB }),
+                ...(diff === undefined
+                    ? {}
+                    : {
+                          identical: diff.identical,
+                          diff: diff.diff,
+                          diffTruncated: diff.truncated,
+                          diffTimedOut: diff.timedOut,
+                          ...(diff.stats === undefined
+                              ? {}
+                              : { diffStats: diff.stats }),
+                      }),
             };
         }
 
@@ -123,7 +187,7 @@ export async function compareSnapshots(
 
         // Recurse with the resolved timestamps
         return await compareSnapshots(
-            { url, timestampA: oldestTs, timestampB: newestTs },
+            { ...input, timestampA: oldestTs, timestampB: newestTs },
             ctx
         );
     } catch (error) {
