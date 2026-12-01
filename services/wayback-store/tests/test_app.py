@@ -45,7 +45,12 @@ def test_result_roundtrip_and_containment(client):
     body = r.json()
     assert body["byteSize"] == 5
     assert body["sha256"] == hashlib.sha256(b"hello").hexdigest()
-    assert body["diskLocation"] == str(root.resolve() / "results" / rid[:2] / rid / "2.bin")
+    loc = Path(body["diskLocation"])
+    assert loc.parent == root.resolve() / "results" / rid[:2] / rid
+    assert loc.name.startswith("2-") and loc.suffix == ".bin"
+    second = c.put(f"/results/{rid}/2", content=b"other", headers=H).json()["diskLocation"]
+    assert second != body["diskLocation"]
+    assert Path(body["diskLocation"]).read_bytes() == b"hello"
     assert c.get("/results", params={"location": body["diskLocation"]}, headers=H).content == b"hello"
     assert c.get("/results", params={"location": "/etc/passwd"}, headers=H).status_code == 400
     assert c.get("/results", params={"location": body["diskLocation"] + "/../../../../x"}, headers=H).status_code == 400
@@ -61,7 +66,7 @@ def test_convert_writes_ai_copy_beside_raw(client):
     r = c.post("/convert", json={"diskLocation": loc, "mediaType": "text/html", "sourceUrl": "https://a/"}, headers=H)
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["aiLocation"] == loc.replace("0.bin", "0.ai.md")
+    assert out["aiLocation"] == loc[: -len(".bin")] + ".ai.md"
     data = Path(out["aiLocation"]).read_bytes()
     assert data == b"# converted\n<h1>x</h1>"
     assert out["aiSha256"] == hashlib.sha256(data).hexdigest()

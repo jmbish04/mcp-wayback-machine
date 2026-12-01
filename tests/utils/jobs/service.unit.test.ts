@@ -314,6 +314,156 @@ for (const [name, makeStore] of stores) {
             assert.equal(await store.purgeExpired(clock.t + 7 * 24 * 3600), 1);
         });
 
+        it("two concurrent status() calls on a caller job POST to SPN2 once", async () => {
+            let release: () => void = () => undefined;
+            const gate = new Promise<void>((r) => {
+                release = r;
+            });
+            const client = new FakeSpn2([
+                { kind: "accepted", spn2JobId: "spn2-once" },
+            ]);
+            const realSubmit = client.submit.bind(client);
+            client.submit = async (...args) => {
+                await gate;
+                return realSubmit(...args);
+            };
+            const { service } = setup(client);
+            const { jobId } = await service.submit({
+                url: URL,
+                options: {},
+                credentialSource: "caller",
+                requestId: null,
+            });
+            const creds = { accessKey: "c", secretKey: "s" };
+            const a = service.status(jobId, creds);
+            // Let the first call reach the upstream POST before the second reads the job.
+            await new Promise((r) => setTimeout(r, 5));
+            const b = service.status(jobId, creds);
+            await new Promise((r) => setTimeout(r, 5));
+            release();
+            await Promise.all([a, b]);
+            assert.equal(client.submits.length, 1);
+        });
+
+        it("two concurrent status() calls on a polling caller job poll SPN2 once", async () => {
+            let release: () => void = () => undefined;
+            const gate = new Promise<void>((r) => {
+                release = r;
+            });
+            const client = new FakeSpn2(
+                [{ kind: "accepted", spn2JobId: "spn2-p" }],
+                [{ kind: "pending" }]
+            );
+            const realPoll = client.poll.bind(client);
+            client.poll = async (id) => {
+                await gate;
+                return realPoll(id);
+            };
+            const { service, clock } = setup(client);
+            const { jobId } = await service.submit({
+                url: URL,
+                options: {},
+                credentialSource: "caller",
+                requestId: null,
+            });
+            const creds = { accessKey: "c", secretKey: "s" };
+            await service.status(jobId, creds); // submit -> polling
+            clock.advance(MIN_POLL_INTERVAL_SECONDS);
+            const a = service.status(jobId, creds);
+            await new Promise((r) => setTimeout(r, 5));
+            const b = service.status(jobId, creds);
+            await new Promise((r) => setTimeout(r, 5));
+            release();
+            await Promise.all([a, b]);
+            assert.equal(client.polls.length, 1);
+        });
+
+        it("renews the lease immediately before each upstream call", async () => {
+            const { store, clock, service } = setup(new FakeSpn2([]));
+            const seen: (number | null)[] = [];
+            const client = new FakeSpn2([{ kind: "accepted", spn2JobId: "s" }]);
+            const svc = new DefaultSaveJobService({
+                store,
+                client,
+                now: clock.now,
+                workerCredentials: () => Promise.resolve(CREDS),
+            });
+            const { jobId } = await svc.submit({
+                url: URL,
+                options: {},
+                credentialSource: "worker",
+                requestId: null,
+            });
+            const realSubmit = client.submit.bind(client);
+            client.submit = async (...args) => {
+                seen.push((await store.get(jobId))?.leaseUntil ?? null);
+                return realSubmit(...args);
+            };
+            await store.leaseDue(clock.t, 10, 90); // a stale lease from an earlier batch
+            clock.advance(80); // nearly lapsed
+            // Force due by drain's own lease path: release and re-drain.
+            await svc.drain(10).catch(() => undefined);
+            clock.advance(20);
+            await svc.drain(10);
+            assert.equal(seen.length, 1);
+            assert.ok(
+                (seen[0] ?? 0) >= clock.t + 60,
+                "lease renewed to a fresh window before submit"
+            );
+            void service;
+        });
+
+        it("one job's store error does not abandon the rest of the batch", async () => {
+            const inner = makeStore();
+            let thrown = false;
+            const flaky: SaveJobStore = {
+                create: (j) => inner.create(j),
+                get: (id) => inner.get(id),
+                leaseDue: (n, l, s) => inner.leaseDue(n, l, s),
+                purgeExpired: (n) => inner.purgeExpired(n),
+                update: (id, v, p, n) => {
+                    if (!thrown) {
+                        thrown = true;
+                        return Promise.reject(new Error("db blip"));
+                    }
+                    return inner.update(id, v, p, n);
+                },
+            };
+            const clock = new Clock();
+            const client = new FakeSpn2([
+                { kind: "accepted", spn2JobId: "j2" },
+            ]);
+            const svc = new DefaultSaveJobService({
+                store: flaky,
+                client,
+                now: clock.now,
+                workerCredentials: () => Promise.resolve(CREDS),
+            });
+            const origError = console.error;
+            console.error = () => undefined;
+            try {
+                await svc.submit({
+                    url: URL,
+                    options: {},
+                    credentialSource: "worker",
+                    requestId: null,
+                });
+                clock.advance(1);
+                await svc.submit({
+                    url: `${URL}2`,
+                    options: {},
+                    credentialSource: "worker",
+                    requestId: null,
+                });
+                const r = await svc.drain(10);
+                assert.equal(r.leased, 2);
+                assert.equal(r.advanced, 1);
+                assert.deepEqual(client.submits, [`${URL}2`]);
+            } finally {
+                console.error = origError;
+            }
+        });
+
         it("drain purges expired jobs", async () => {
             const { service, clock } = setup(
                 new FakeSpn2([

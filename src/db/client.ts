@@ -33,7 +33,7 @@ export function connectDb(
         max: options.max ?? 5,
         // Hyperdrive pools for us; types are fixed by the schema.
         fetch_types: false,
-        connect_timeout: 5,
+        connect_timeout: 2,
         idle_timeout: 20,
     });
     return {

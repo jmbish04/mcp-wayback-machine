@@ -153,12 +153,17 @@ export class DefaultSaveJobService implements SaveJobService {
             ? await this.workerCredentials()
             : undefined;
         for (const job of jobs) {
-            const outcome = await this.advance(
-                job,
-                job.credentialSource === "worker" ? creds : undefined
-            );
-            if (outcome === "advanced") advanced += 1;
-            if (outcome === "failed") failed += 1;
+            // One job's store or client error must not abandon the rest of the batch.
+            try {
+                const outcome = await this.advance(
+                    job,
+                    job.credentialSource === "worker" ? creds : undefined
+                );
+                if (outcome === "advanced") advanced += 1;
+                if (outcome === "failed") failed += 1;
+            } catch (error) {
+                console.error(`save job ${job.id}: drain step failed`, error);
+            }
         }
         return { leased: jobs.length, advanced, failed };
     }
@@ -228,11 +233,20 @@ export class DefaultSaveJobService implements SaveJobService {
         }
 
         if (job.state === "queued" || job.state === "submitting") {
-            let current: SaveJob | undefined = job;
-            if (job.state === "queued") {
-                current = await this.write(job, { state: "submitting" });
-                if (current === undefined) return "skipped";
-            }
+            // Take (or renew) a lease in the same CAS that precedes the upstream
+            // call: a concurrent status() or drainer then sees a live lease and
+            // skips, so one job is never POSTed twice. Renewing per job also keeps
+            // a long batch from outliving the lease taken by leaseDue().
+            const current = await this.write(
+                job,
+                job.state === "queued"
+                    ? {
+                          state: "submitting",
+                          leaseUntil: this.now() + this.leaseSeconds,
+                      }
+                    : { leaseUntil: this.now() + this.leaseSeconds }
+            );
+            if (current === undefined) return "skipped";
             const outcome = await this.client.submit(
                 current.url,
                 current.options,
@@ -275,11 +289,15 @@ export class DefaultSaveJobService implements SaveJobService {
                     retryAfterSeconds: null,
                 });
             }
+            const leased = await this.write(job, {
+                leaseUntil: this.now() + this.leaseSeconds,
+            });
+            if (leased === undefined) return "skipped";
             const outcome = await this.client.poll(job.spn2JobId, credentials);
             switch (outcome.kind) {
                 case "pending": {
-                    const attempts = job.attempts + 1;
-                    const w = await this.write(job, {
+                    const attempts = leased.attempts + 1;
+                    const w = await this.write(leased, {
                         state: "polling",
                         attempts,
                         nextRunAt: this.now() + pollDelaySeconds(attempts),
@@ -288,7 +306,7 @@ export class DefaultSaveJobService implements SaveJobService {
                     return w === undefined ? "skipped" : "advanced";
                 }
                 case "captured": {
-                    const w = await this.write(job, {
+                    const w = await this.write(leased, {
                         state: "succeeded",
                         archivedUrl: outcome.archivedUrl,
                         snapshotTimestamp: outcome.timestamp,
@@ -298,8 +316,8 @@ export class DefaultSaveJobService implements SaveJobService {
                 }
                 case "failure":
                     return outcome.retryable
-                        ? this.retry(job, outcome)
-                        : this.fail(job, outcome);
+                        ? this.retry(leased, outcome)
+                        : this.fail(leased, outcome);
             }
         }
         return "skipped";

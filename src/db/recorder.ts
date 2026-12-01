@@ -3,8 +3,8 @@
  *
  * - begin() inserts the pending request row before any work.
  * - addResult() writes the bytes to the ResultByteStore FIRST, then the row,
- *   so a row always resolves to a file. If the row insert fails the file is
- *   removed; a crash in between leaves an unreferenced file for the sweep.
+ *   so a row always resolves to a file. A failed insert leaves an unreferenced
+ *   file for the 24 h sweep; it is never deleted here.
  * - search_term never carries credentials: URL userinfo is stripped.
  *
  * SafeRecorder wraps any recorder so a logging failure never fails the
@@ -82,28 +82,27 @@ export class PostgresRequestRecorder implements RequestRecorder {
         ordinal: number,
         payload: ResultPayload
     ): Promise<string> {
+        // Bytes first. The store never overwrites (each put gets a unique file),
+        // so a retry or a duplicate ordinal can never destroy a recorded file.
         const stored = await this.store.put(requestId, ordinal, payload);
-        try {
-            const [row] = await this.db
-                .insert(results)
-                .values({
-                    requestId,
-                    ordinal,
-                    sourceUrl: payload.sourceUrl,
-                    snapshotTimestamp: payload.snapshotTimestamp,
-                    mediaType: payload.mediaType,
-                    byteSize: stored.byteSize,
-                    sha256: stored.sha256,
-                    diskLocation: stored.diskLocation,
-                })
-                .returning({ id: results.id });
-            if (row === undefined)
-                throw new Error("result insert returned no row");
-            return row.id;
-        } catch (error) {
-            await this.store.delete(stored.diskLocation).catch(() => undefined);
-            throw error;
-        }
+        // Row second. On failure the file is left in place: the insert may have
+        // committed before a timeout, and an unreferenced file is the 24 h
+        // sweep's job (contracts section 1, rule 2), never this call's.
+        const [row] = await this.db
+            .insert(results)
+            .values({
+                requestId,
+                ordinal,
+                sourceUrl: payload.sourceUrl,
+                snapshotTimestamp: payload.snapshotTimestamp,
+                mediaType: payload.mediaType,
+                byteSize: stored.byteSize,
+                sha256: stored.sha256,
+                diskLocation: stored.diskLocation,
+            })
+            .returning({ id: results.id });
+        if (row === undefined) throw new Error("result insert returned no row");
+        return row.id;
     }
 
     async succeed(requestId: string): Promise<void> {
@@ -146,15 +145,18 @@ export class SafeRecorder {
     private failures = 0;
     private lastFailureAt: Date | null = null;
     private readonly log: (msg: string, err: unknown) => void;
+    private readonly beginTimeoutMs: number;
 
     constructor(
         inner: RequestRecorder,
         log: (msg: string, err: unknown) => void = (m, e) => {
             console.error(m, e);
-        }
+        },
+        beginTimeoutMs = 1_500
     ) {
         this.inner = inner;
         this.log = log;
+        this.beginTimeoutMs = beginTimeoutMs;
     }
 
     private note(what: string, error: unknown): void {
@@ -176,11 +178,27 @@ export class SafeRecorder {
         readonly operation: string;
         readonly searchTerm: string | null;
     }): Promise<string | null> {
+        // begin() is the one write on the request path; a down database must
+        // cost at most beginTimeoutMs, not a full connect timeout.
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-            return await this.inner.begin(input);
+            return await Promise.race([
+                this.inner.begin(input),
+                new Promise<never>((_r, reject) => {
+                    timer = setTimeout(() => {
+                        reject(
+                            new Error(
+                                `begin exceeded ${String(this.beginTimeoutMs)}ms`
+                            )
+                        );
+                    }, this.beginTimeoutMs);
+                }),
+            ]);
         } catch (error) {
             this.note("begin", error);
             return null;
+        } finally {
+            clearTimeout(timer);
         }
     }
 
@@ -221,6 +239,23 @@ export class SafeRecorder {
  * Run one call under the request log. The work's own result or exception is
  * returned or rethrown untouched; logging can only add rows, never change it.
  */
+/** Hands work that may finish after the response (Worker ctx.waitUntil). */
+export type Defer = (work: Promise<unknown>) => void;
+
+export interface RecordCallOptions {
+    /**
+     * Where the post-work writes (result bytes, rows, close) run. With a
+     * defer, the user's answer is returned before the LXC and Postgres are
+     * touched; without one they are awaited (tests, CLI one-shots).
+     */
+    defer?: Defer;
+}
+
+/**
+ * Run one call under the request log. The work's own result or exception is
+ * returned or rethrown untouched; logging can only add rows, never change it,
+ * and never fail it (contracts section 1, rule 3).
+ */
 export async function recordCall<T>(
     recorder: SafeRecorder | undefined,
     meta: { origin: Origin; operation: string; searchTerm: string | null },
@@ -229,28 +264,54 @@ export async function recordCall<T>(
         ok: boolean;
         error?: string;
         results: ResultPayload[];
-    }
+    },
+    options: RecordCallOptions = {}
 ): Promise<T> {
     if (recorder === undefined) return work();
     const id = await recorder.begin(meta);
+    const finish = (tail: Promise<void>): Promise<void> => {
+        if (options.defer !== undefined) {
+            options.defer(tail);
+            return Promise.resolve();
+        }
+        return tail;
+    };
     let value: T;
     try {
         value = await work();
     } catch (error) {
-        await recorder.fail(
-            id,
-            error instanceof Error ? error.message : String(error)
+        await finish(
+            recorder.fail(
+                id,
+                error instanceof Error ? error.message : String(error)
+            )
         );
         throw error;
     }
-    const outcome = collect(value);
-    for (const [i, payload] of outcome.results.entries()) {
-        await recorder.addResult(id, i, payload);
-    }
-    if (outcome.ok) {
-        await recorder.succeed(id);
-    } else {
-        await recorder.fail(id, outcome.error ?? "tool reported failure");
-    }
+    await finish(
+        (async () => {
+            let outcome: ReturnType<typeof collect>;
+            try {
+                outcome = collect(value);
+            } catch (error) {
+                await recorder.fail(
+                    id,
+                    `result collection failed: ${error instanceof Error ? error.message : String(error)}`
+                );
+                return;
+            }
+            for (const [i, payload] of outcome.results.entries()) {
+                await recorder.addResult(id, i, payload);
+            }
+            if (outcome.ok) {
+                await recorder.succeed(id);
+            } else {
+                await recorder.fail(
+                    id,
+                    outcome.error ?? "tool reported failure"
+                );
+            }
+        })()
+    );
     return value;
 }

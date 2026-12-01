@@ -153,7 +153,8 @@ def create_app(root: Path, token: str, converter: Optional[Converter] = None) ->
         body = await request.body()
         if len(body) > MAX_RESULT_BYTES:
             raise HTTPException(status_code=413, detail="result too large")
-        path = result_path(request_id, f"{ordinal}.bin")
+        # Unique per put: a second put for the same ordinal never overwrites the first.
+        path = result_path(request_id, f"{ordinal}-{uuid.uuid4()}.bin")
         write_atomic(path, body)
         return {"diskLocation": str(path), "byteSize": len(body), "sha256": sha256_hex(body)}
 

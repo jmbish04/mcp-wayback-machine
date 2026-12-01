@@ -1,6 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { findChangeTimestamp } from "../../src/tools/find-change.ts";
+import {
+    FindChangeTimestamp,
+    findChangeTimestamp,
+} from "../../src/tools/find-change.ts";
+import { HttpError } from "../../src/utils/http.ts";
 import { testContext } from "../helpers.ts";
 import type { ToolContext } from "../../src/tools/context.ts";
 
@@ -132,6 +136,58 @@ describe("findChangeTimestamp", () => {
             ctx2
         );
         assert.equal(regex.direction, "appeared");
+    });
+
+    it("a 429 mid-search returns the bracket so the caller can resume", async () => {
+        const { stamps } = fixture(100, 37);
+        let snapshotFetches = 0;
+        const fetch: ToolContext["fetch"] = (url) => {
+            if (url.includes("/cdx/"))
+                return Promise.resolve(
+                    new Response(
+                        JSON.stringify([
+                            ["timestamp"],
+                            ...stamps.map((t) => [t]),
+                        ])
+                    )
+                );
+            snapshotFetches += 1;
+            if (snapshotFetches === 4)
+                return Promise.reject(new HttpError("HTTP 429", 429, ""));
+            const ts = /\/web\/(\d{14})id_/.exec(url)?.[1] ?? "";
+            return Promise.resolve(
+                new Response(stamps.indexOf(ts) >= 37 ? "NEEDLE" : "no")
+            );
+        };
+        const r = await findChangeTimestamp(
+            { url: URL, pattern: "NEEDLE", maxProbes: 12 },
+            testContext(fetch)
+        );
+        assert.equal(r.success, false);
+        assert.ok(r.resume, "resume token present after a mid-search 429");
+        const lo = stamps.indexOf(r.resume.lo);
+        const hi = stamps.indexOf(r.resume.hi);
+        assert.ok(lo <= 36 && hi >= 37 && hi - lo < 99);
+        const { ctx } = fixture(100, 37);
+        const done = await findChangeTimestamp(
+            { url: URL, pattern: "NEEDLE", maxProbes: 12, resume: r.resume },
+            ctx
+        );
+        assert.equal(done.before?.timestamp, stamps[36]);
+    });
+
+    it("refuses nested-quantifier regexes and blank patterns", async () => {
+        const { ctx, fetched } = fixture(10, 3);
+        const r = await findChangeTimestamp(
+            { url: URL, pattern: "(a+)+$", isRegex: true },
+            ctx
+        );
+        assert.equal(r.success, false);
+        assert.match(r.message, /nested quantifiers/);
+        assert.equal(fetched.length, 0);
+        assert.throws(() =>
+            FindChangeTimestamp.parse({ url: URL, pattern: "   " })
+        );
     });
 
     it("rejects an invalid regex without fetching", async () => {

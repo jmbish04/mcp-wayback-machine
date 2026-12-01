@@ -92,7 +92,7 @@ describe("processPendingAi (PGlite)", () => {
         const [html, json, pdf] = got.results;
         assert.ok(html && json && pdf);
         assert.equal(html.aiStatus, "succeeded");
-        assert.match(html.aiLocation ?? "", /0\.ai\.md$/);
+        assert.match(html.aiLocation ?? "", /\/0-[0-9a-f-]{36}\.ai\.md$/);
         assert.equal(html.aiSha256, SHA);
         assert.equal(json.aiStatus, "skipped");
         assert.equal(json.aiLocation, null);

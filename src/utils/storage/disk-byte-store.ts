@@ -4,7 +4,7 @@
  * This is the store the LXC service runs, and what the Node CLI uses when it
  * logs directly. Paths are built from ids only, never from a URL:
  *
- *   {root}/{requestId[0..2]}/{requestId}/{ordinal}.bin
+ *   {root}/{requestId[0..2]}/{requestId}/{ordinal}-{uuid}.bin
  *
  * Every write is temp file -> fsync -> rename -> fsync(dir), so a returned
  * diskLocation always names a complete file. A path that resolves outside the
@@ -94,7 +94,11 @@ export class DiskResultByteStore implements ResultByteStore {
         if (!Number.isInteger(ordinal) || ordinal < 0) {
             throw new Error(`Invalid ordinal: ${String(ordinal)}`);
         }
-        const path = this.pathFor(requestId, `${String(ordinal)}.bin`);
+        // Unique per put: a second put for the same ordinal never overwrites the first.
+        const path = this.pathFor(
+            requestId,
+            `${String(ordinal)}-${randomUUID()}.bin`
+        );
         await this.writeAtomic(path, payload.body);
         return {
             diskLocation: path,

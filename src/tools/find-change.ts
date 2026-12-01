@@ -26,20 +26,24 @@ import { HttpUrl, Timestamp } from "../utils/validation.ts";
 import type { ToolContext } from "./context.ts";
 
 const MAX_PATTERN_LENGTH = 500;
-/** Regex patterns run against up to this many bytes per snapshot. */
+/** Literal patterns scan this many characters per snapshot. */
 const MAX_SCAN_BYTES = 2_000_000;
+/**
+ * A caller's regex scans far less: a JS regex cannot be interrupted, so the
+ * bound on input size is what bounds a pathological pattern's CPU.
+ */
+const MAX_REGEX_SCAN_BYTES = 256_000;
+/** Nested quantifiers like (a+)+ or (\w*)* are the classic catastrophic shape. */
+const NESTED_QUANTIFIER =
+    /\((?:[^()\\]|\\.)*[+*}](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d)/;
 
 export const FindChangeTimestamp = z.object({
     url: HttpUrl.meta({ description: "The URL whose snapshots to search" }),
-    pattern: z
-        .string()
-        .trim()
-        .min(1)
-        .max(MAX_PATTERN_LENGTH)
-        .meta({
-            description:
-                "Text (or regex when isRegex is true) to look for in each snapshot",
-        }),
+    // Trimmed (repo lint rule). To match leading/trailing spaces, use isRegex and "[ ]".
+    pattern: z.string().trim().min(1).max(MAX_PATTERN_LENGTH).meta({
+        description:
+            "Text (or regex when isRegex is true) to look for in each snapshot. Surrounding spaces are trimmed; to match them, set isRegex and write [ ]",
+    }),
     isRegex: z.boolean().optional().meta({
         description:
             "Treat pattern as a JavaScript regular expression (case-sensitive unless ignoreCase)",
@@ -98,11 +102,14 @@ function buildMatcher(input: FindChangeTimestamp): (body: string) => boolean {
     const flags = input.ignoreCase === true ? "i" : "";
     const source =
         input.isRegex === true ? input.pattern : escapeRegExp(input.pattern);
-    const re = new RegExp(source, flags); // throws on an invalid regex; caller reports it
-    return (body) =>
-        re.test(
-            body.length > MAX_SCAN_BYTES ? body.slice(0, MAX_SCAN_BYTES) : body
+    if (input.isRegex === true && NESTED_QUANTIFIER.test(source)) {
+        throw new Error(
+            "nested quantifiers (like (a+)+) can run for minutes on archived pages; rewrite the pattern without them"
         );
+    }
+    const re = new RegExp(source, flags); // throws on an invalid regex; caller reports it
+    const cap = input.isRegex === true ? MAX_REGEX_SCAN_BYTES : MAX_SCAN_BYTES;
+    return (body) => re.test(body.length > cap ? body.slice(0, cap) : body);
 }
 
 async function listSnapshots(
@@ -150,6 +157,8 @@ export async function findChangeTimestamp(
         return matcher(await res.text());
     };
 
+    // The last established bracket, so an error mid-search still hands back a token.
+    let bracket: { lo: string; hi: string; loMatches: boolean } | undefined;
     try {
         const snapshots = await listSnapshots(input, ctx);
         if (snapshots.length === 0) {
@@ -206,6 +215,11 @@ export async function findChangeTimestamp(
         }
 
         // Invariant: snapshots[lo] has loMatches, snapshots[hi] has !loMatches.
+        bracket = {
+            lo: snapshots[lo] ?? "",
+            hi: snapshots[hi] ?? "",
+            loMatches,
+        };
         while (hi - lo > 1 && budget > 0) {
             const mid = lo + Math.floor((hi - lo) / 2);
             if ((await probe(snapshots[mid] ?? "")) === loMatches) {
@@ -213,6 +227,11 @@ export async function findChangeTimestamp(
             } else {
                 hi = mid;
             }
+            bracket = {
+                lo: snapshots[lo] ?? "",
+                hi: snapshots[hi] ?? "",
+                loMatches,
+            };
         }
 
         if (hi - lo > 1) {
@@ -251,14 +270,23 @@ export async function findChangeTimestamp(
     } catch (error) {
         const detail =
             error instanceof HttpError && error.status === 429
-                ? "Rate limited by the Wayback Machine. Retry later with the same resume token."
+                ? "Rate limited by the Wayback Machine."
                 : error instanceof Error
                   ? error.message
                   : "Unknown error";
+        if (bracket === undefined) {
+            return {
+                success: false,
+                probesUsed,
+                message: `Search failed: ${detail}`,
+            };
+        }
         return {
             success: false,
+            done: false,
             probesUsed,
-            message: `Search failed: ${detail}`,
+            resume: bracket,
+            message: `Search failed: ${detail} Progress is kept: retry later with the resume token (boundary is between ${bracket.lo} and ${bracket.hi}).`,
         };
     }
 }
