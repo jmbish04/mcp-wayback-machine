@@ -1,0 +1,23 @@
+[Unit]
+Description=mcp-wayback-machine storage service (result bytes, HTTP cache, docling)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wayback
+Group=wayback
+# STORE_TOKEN (= WORKER_API_KEY) and STORE_ROOT live here, written by deploy.sh, mode 0600.
+EnvironmentFile=/etc/wayback-store/env
+WorkingDirectory=/opt/wayback-store
+ExecStart=/opt/wayback-store/.venv/bin/python -m wayback_store.app
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/wayback-store
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

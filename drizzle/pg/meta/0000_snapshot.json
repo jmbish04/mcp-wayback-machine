@@ -1,0 +1,417 @@
+{
+  "id": "f321c0be-c615-4500-88df-c2bc2b251b5a",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "wayback.requests": {
+      "name": "requests",
+      "schema": "wayback",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "origin": {
+          "name": "origin",
+          "type": "request_origin",
+          "typeSchema": "wayback",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "operation": {
+          "name": "operation",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "search_term": {
+          "name": "search_term",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "request_status",
+          "typeSchema": "wayback",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "error": {
+          "name": "error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ts": {
+          "name": "ts",
+          "type": "timestamp (3) with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp (3) with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "requests_ts_idx": {
+          "name": "requests_ts_idx",
+          "columns": [
+            {
+              "expression": "ts",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "requests_origin_ts_idx": {
+          "name": "requests_origin_ts_idx",
+          "columns": [
+            {
+              "expression": "origin",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "ts",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "requests_search_term_ts_idx": {
+          "name": "requests_search_term_ts_idx",
+          "columns": [
+            {
+              "expression": "search_term",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "ts",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "requests_operation_not_blank": {
+          "name": "requests_operation_not_blank",
+          "value": "btrim(\"wayback\".\"requests\".\"operation\") <> ''"
+        },
+        "requests_search_term_not_blank": {
+          "name": "requests_search_term_not_blank",
+          "value": "\"wayback\".\"requests\".\"search_term\" is null or btrim(\"wayback\".\"requests\".\"search_term\") <> ''"
+        },
+        "requests_error_iff_failed": {
+          "name": "requests_error_iff_failed",
+          "value": "(\"wayback\".\"requests\".\"status\" = 'failed') = (\"wayback\".\"requests\".\"error\" is not null)"
+        },
+        "requests_completed_iff_terminal": {
+          "name": "requests_completed_iff_terminal",
+          "value": "(\"wayback\".\"requests\".\"status\" <> 'pending') = (\"wayback\".\"requests\".\"completed_at\" is not null)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "wayback.results": {
+      "name": "results",
+      "schema": "wayback",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "request_id": {
+          "name": "request_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ordinal": {
+          "name": "ordinal",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_url": {
+          "name": "source_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "snapshot_timestamp": {
+          "name": "snapshot_timestamp",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "media_type": {
+          "name": "media_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "byte_size": {
+          "name": "byte_size",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sha256": {
+          "name": "sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "disk_location": {
+          "name": "disk_location",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ai_status": {
+          "name": "ai_status",
+          "type": "ai_status",
+          "typeSchema": "wayback",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "ai_location": {
+          "name": "ai_location",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ai_media_type": {
+          "name": "ai_media_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ai_byte_size": {
+          "name": "ai_byte_size",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ai_sha256": {
+          "name": "ai_sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ai_error": {
+          "name": "ai_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp (3) with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "results_ai_pending_idx": {
+          "name": "results_ai_pending_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"wayback\".\"results\".\"ai_status\" = 'pending'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "results_request_id_requests_id_fk": {
+          "name": "results_request_id_requests_id_fk",
+          "tableFrom": "results",
+          "tableTo": "requests",
+          "schemaTo": "wayback",
+          "columnsFrom": [
+            "request_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "results_request_ordinal_uq": {
+          "name": "results_request_ordinal_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "request_id",
+            "ordinal"
+          ]
+        },
+        "results_disk_location_uq": {
+          "name": "results_disk_location_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "disk_location"
+          ]
+        },
+        "results_ai_location_uq": {
+          "name": "results_ai_location_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "ai_location"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "results_ordinal_nonnegative": {
+          "name": "results_ordinal_nonnegative",
+          "value": "\"wayback\".\"results\".\"ordinal\" >= 0"
+        },
+        "results_byte_size_nonnegative": {
+          "name": "results_byte_size_nonnegative",
+          "value": "\"wayback\".\"results\".\"byte_size\" >= 0"
+        },
+        "results_sha256_hex": {
+          "name": "results_sha256_hex",
+          "value": "\"wayback\".\"results\".\"sha256\" ~ '^[0-9a-f]{64}$'"
+        },
+        "results_snapshot_timestamp_format": {
+          "name": "results_snapshot_timestamp_format",
+          "value": "\"wayback\".\"results\".\"snapshot_timestamp\" is null or \"wayback\".\"results\".\"snapshot_timestamp\" ~ '^[0-9]{14}$'"
+        },
+        "results_disk_location_absolute": {
+          "name": "results_disk_location_absolute",
+          "value": "\"wayback\".\"results\".\"disk_location\" ~ '^/[^/]' and \"wayback\".\"results\".\"disk_location\" !~ '(^|/)[.][.](/|$)'"
+        },
+        "results_ai_location_absolute": {
+          "name": "results_ai_location_absolute",
+          "value": "\"wayback\".\"results\".\"ai_location\" is null or (\"wayback\".\"results\".\"ai_location\" ~ '^/[^/]' and \"wayback\".\"results\".\"ai_location\" !~ '(^|/)[.][.](/|$)')"
+        },
+        "results_ai_copy_complete": {
+          "name": "results_ai_copy_complete",
+          "value": "(\"wayback\".\"results\".\"ai_status\" = 'succeeded') = (\"wayback\".\"results\".\"ai_location\" is not null) and (\"wayback\".\"results\".\"ai_status\" = 'succeeded') = (\"wayback\".\"results\".\"ai_media_type\" is not null) and (\"wayback\".\"results\".\"ai_status\" = 'succeeded') = (\"wayback\".\"results\".\"ai_byte_size\" is not null) and (\"wayback\".\"results\".\"ai_status\" = 'succeeded') = (\"wayback\".\"results\".\"ai_sha256\" is not null)"
+        },
+        "results_ai_error_iff_failed": {
+          "name": "results_ai_error_iff_failed",
+          "value": "(\"wayback\".\"results\".\"ai_status\" = 'failed') = (\"wayback\".\"results\".\"ai_error\" is not null)"
+        },
+        "results_ai_sha256_hex": {
+          "name": "results_ai_sha256_hex",
+          "value": "\"wayback\".\"results\".\"ai_sha256\" is null or \"wayback\".\"results\".\"ai_sha256\" ~ '^[0-9a-f]{64}$'"
+        },
+        "results_ai_byte_size_nonnegative": {
+          "name": "results_ai_byte_size_nonnegative",
+          "value": "\"wayback\".\"results\".\"ai_byte_size\" is null or \"wayback\".\"results\".\"ai_byte_size\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {
+    "wayback.ai_status": {
+      "name": "ai_status",
+      "schema": "wayback",
+      "values": [
+        "pending",
+        "succeeded",
+        "failed",
+        "skipped"
+      ]
+    },
+    "wayback.request_origin": {
+      "name": "request_origin",
+      "schema": "wayback",
+      "values": [
+        "api",
+        "mcp"
+      ]
+    },
+    "wayback.request_status": {
+      "name": "request_status",
+      "schema": "wayback",
+      "values": [
+        "pending",
+        "succeeded",
+        "failed"
+      ]
+    }
+  },
+  "schemas": {
+    "wayback": "wayback"
+  },
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

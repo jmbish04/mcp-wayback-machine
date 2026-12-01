@@ -38,3 +38,6 @@ Thumbs.db
 .claude/
 CLAUDE.md
 server.json
+
+# Farm worker prompt (local to one worktree, never committed)
+.worker-prompt.txt
