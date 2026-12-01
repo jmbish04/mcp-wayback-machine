@@ -9,11 +9,12 @@
 
 import type { CacheBackend } from "../cache.ts";
 import { HttpStorageAdapter } from "./http-adapter.ts";
-import type {
-    Fetcher,
-    StorageAdapter,
-    StorageHealth,
-    StorageKind,
+import {
+    STORAGE_KINDS,
+    type Fetcher,
+    type StorageAdapter,
+    type StorageHealth,
+    type StorageKind,
 } from "./types.ts";
 
 export interface StorageEnv {
@@ -116,6 +117,6 @@ export function selectStorage(
     }
 
     throw new Error(
-        `Unknown STORAGE_BACKEND "${requested}". Expected one of: ${deps.defaultKind}, proxmox-vpc, openorange`
+        `Unknown STORAGE_BACKEND "${requested}". Expected one of: ${STORAGE_KINDS.join(", ")}`
     );
 }

@@ -17,11 +17,13 @@
 
 import type { CacheBackend } from "../cache.ts";
 
-export type StorageKind =
-    | "cloudflare-cache"
-    | "proxmox-vpc"
-    | "openorange"
-    | "disk";
+export const STORAGE_KINDS = [
+    "cloudflare-cache",
+    "proxmox-vpc",
+    "openorange",
+    "disk",
+] as const;
+export type StorageKind = (typeof STORAGE_KINDS)[number];
 
 export interface StorageHealth {
     kind: StorageKind;

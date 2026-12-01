@@ -10,7 +10,9 @@ import type {
     CredentialSource,
     SaveJobService,
 } from "./contracts/spn2.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { recordCall, type Defer, type SafeRecorder } from "./db/recorder.ts";
+import type { ToolContext } from "./tools/context.ts";
 import type { ResultPayload } from "./contracts/requests.ts";
 
 export type ComponentState = "ok" | "degraded" | "down";
@@ -54,56 +56,74 @@ interface ToolText {
     isError?: boolean;
 }
 
-const BLOCK =
-    /--- BEGIN UNTRUSTED [A-Z ]*CONTENT ---\n([\s\S]*?)\n--- END UNTRUSTED [A-Z ]*CONTENT ---/g;
+/** Per-call capture scope: what this call fetched, and its request id. */
+export interface Recording {
+    readonly requestId: string | null;
+    readonly payloads: readonly ResultPayload[];
+    /** Add a result that did not come from a snapshot or CDX fetch. */
+    add(payload: ResultPayload): void;
+}
+
+class RecordingScope implements Recording {
+    requestId: string | null = null;
+    readonly payloads: ResultPayload[] = [];
+    private readonly seen = new Set<string>();
+    add(payload: ResultPayload): void {
+        const key = `${payload.sourceUrl}|${payload.snapshotTimestamp ?? ""}|${String(payload.body.byteLength)}`;
+        if (this.seen.has(key)) return;
+        this.seen.add(key);
+        this.payloads.push(payload);
+    }
+}
+
+const scope = new AsyncLocalStorage<RecordingScope>();
+
+/** The capture scope of the call in progress, if any. */
+export function currentRecording(): Recording | undefined {
+    return scope.getStore();
+}
+
+/** A Wayback snapshot as fetched: /web/{ts}{modifier}/{original}. */
+const SNAPSHOT_URL =
+    /^https?:\/\/web\.archive\.org\/web\/(\d{14})(?:[a-z]{2}_)?\/(.+)$/;
+const CDX_URL = /^https?:\/\/web\.archive\.org\/cdx\/search\/cdx\?/;
+const tapped = new WeakSet<ToolContext>();
 
 /**
- * Turn a tool's text answer into result payloads. Archived content blocks
- * (the BEGIN/END UNTRUSTED markers every content tool emits) become one
- * result each, typed from the answer's Content-Type line; an answer with no
- * archived content is kept as one text/plain result.
+ * Tee every snapshot and CDX response a tool fetches into the current call's
+ * capture scope. Bytes are recorded exactly as fetched, so nothing the tool
+ * later does to its answer (capping, fencing, Markdown) changes what is
+ * stored, and archived text cannot forge a result. Idempotent; wraps in place
+ * so handlers that already hold ctx see it.
  */
-export function collectToolResults(
-    args: Record<string, unknown>,
-    result: ToolText
-): {
-    ok: boolean;
-    error?: string;
-    results: ResultPayload[];
-} {
-    const text = result.content.map((c) => c.text ?? "").join("\n");
-    const sourceUrl = typeof args.url === "string" ? args.url : "";
-    const ts = /Timestamp: (\d{14})/.exec(text)?.[1] ?? null;
-    const declared = /Content-Type: ([^\n]+)/.exec(text)?.[1]?.trim();
-    const mediaType =
-        declared !== undefined && declared !== "unknown"
-            ? declared
-            : "text/html";
-    const enc = new TextEncoder();
-    const blocks = [...text.matchAll(BLOCK)].map((m) => m[1] ?? "");
-    const results: ResultPayload[] =
-        blocks.length > 0
-            ? blocks.map((b) => ({
-                  sourceUrl,
-                  snapshotTimestamp: ts,
-                  mediaType,
-                  body: enc.encode(b),
-              }))
-            : [
-                  {
-                      sourceUrl,
-                      snapshotTimestamp: ts,
-                      mediaType: "text/plain; charset=utf-8",
-                      body: enc.encode(text),
-                  },
-              ];
-    return result.isError === true
-        ? {
-              ok: false,
-              error: text.slice(0, 500) || "tool reported failure",
-              results,
-          }
-        : { ok: true, results };
+export function tapFetches(ctx: ToolContext): void {
+    if (tapped.has(ctx)) return;
+    tapped.add(ctx);
+    const original = ctx.fetch;
+    ctx.fetch = async (url, options) => {
+        const response = await original(url, options);
+        const rec = scope.getStore();
+        const method = (options?.method ?? "GET").toUpperCase();
+        if (rec === undefined || method !== "GET") return response;
+        const snap = SNAPSHOT_URL.exec(url);
+        if (snap === null && !CDX_URL.test(url)) return response;
+        try {
+            const body = new Uint8Array(await response.clone().arrayBuffer());
+            rec.add({
+                sourceUrl: snap?.[2] ?? url,
+                snapshotTimestamp: snap?.[1] ?? null,
+                mediaType:
+                    response.headers.get("content-type") ??
+                    (snap === null
+                        ? "application/json"
+                        : "application/octet-stream"),
+                body,
+            });
+        } catch {
+            // Capture is best effort; the tool's own read of the response is unaffected.
+        }
+        return response;
+    };
 }
 
 /** The search term a call is about: its URL, else its query. Never anything else. */
@@ -115,7 +135,49 @@ export function searchTermOf(args: Record<string, unknown>): string | null {
     return null;
 }
 
-/** Wrap a tool handler so every call is logged. A no-op without a recorder. */
+/**
+ * Run one API or MCP operation under the request log and a capture scope.
+ * The single entry point for logging; withRecording is the MCP-handler form.
+ */
+export async function recordOperation<T>(
+    services: ServerServices | undefined,
+    meta: {
+        origin: "api" | "mcp";
+        operation: string;
+        searchTerm: string | null;
+    },
+    work: () => Promise<T>,
+    outcome: (value: T) => { ok: boolean; error?: string } = () => ({
+        ok: true,
+    })
+): Promise<T> {
+    const rec = new RecordingScope();
+    const recorder = services?.recorder;
+    if (recorder === undefined) return scope.run(rec, work);
+    return recordCall(
+        recorder,
+        meta,
+        () => scope.run(rec, work),
+        (value) => ({ ...outcome(value), results: rec.payloads }),
+        {
+            onBegin: (id) => {
+                rec.requestId = id;
+            },
+            ...(services?.defer !== undefined ? { defer: services.defer } : {}),
+        }
+    );
+}
+
+function toolOutcome(r: ToolText): { ok: boolean; error?: string } {
+    if (r.isError !== true) return { ok: true };
+    const text = r.content
+        .map((c) => c.text ?? "")
+        .join("\n")
+        .slice(0, 500);
+    return { ok: false, error: text === "" ? "tool reported failure" : text };
+}
+
+/** Wrap an MCP tool handler so every call is logged and its fetches captured. */
 export function withRecording<
     A extends Record<string, unknown>,
     R extends ToolText,
@@ -124,18 +186,15 @@ export function withRecording<
     operation: string,
     handler: (args: A) => Promise<R> | R
 ): (args: A) => Promise<R> {
-    return async (args: A) => {
-        if (services?.recorder === undefined) return handler(args);
-        return recordCall(
-            services.recorder,
+    return (args: A) =>
+        recordOperation(
+            services,
             {
-                origin: services.origin ?? "mcp",
+                origin: services?.origin ?? "mcp",
                 operation,
                 searchTerm: searchTermOf(args),
             },
             () => Promise.resolve(handler(args)),
-            (r) => collectToolResults(args, r),
-            services.defer === undefined ? {} : { defer: services.defer }
+            toolOutcome
         );
-    };
 }

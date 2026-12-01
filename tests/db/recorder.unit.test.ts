@@ -9,7 +9,11 @@ import {
     recordCall,
     sanitizeSearchTerm,
 } from "../../src/db/recorder.ts";
-import { getRequestResults, listRequests } from "../../src/db/queries.ts";
+import {
+    getRequestResults,
+    InvalidCursorError,
+    listRequests,
+} from "../../src/db/queries.ts";
 import { DiskResultByteStore } from "../../src/utils/storage/disk-byte-store.ts";
 import type {
     RequestRecorder,
@@ -182,7 +186,7 @@ describe("PostgresRequestRecorder + queries (PGlite, real migration)", () => {
         );
         await assert.rejects(
             listRequests(ctx.db, { limit: 2, cursor: "garbage" }),
-            /Invalid cursor/
+            InvalidCursorError
         );
     });
 

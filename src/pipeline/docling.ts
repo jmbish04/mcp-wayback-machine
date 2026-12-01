@@ -50,6 +50,23 @@ export const DoclingOutput = z.object({
 });
 export type DoclingOutput = z.output<typeof DoclingOutput>;
 
+/**
+ * The service converted nothing because THIS FILE cannot be converted
+ * (HTTP 422 conversion failed, 415 unsupported, 404 raw file missing).
+ * Only this error marks a row failed.
+ */
+export class DoclingFileError extends Error {
+    readonly status: number;
+    constructor(message: string, status: number) {
+        super(message);
+        this.name = "DoclingFileError";
+        this.status = status;
+    }
+}
+
+/** HTTP statuses that are about the file, not the service. */
+const FILE_STATUSES = new Set([404, 415, 422]);
+
 export interface DoclingClient {
     convert(input: {
         diskLocation: string;
@@ -103,9 +120,11 @@ export class HttpDoclingClient implements DoclingClient {
         });
         if (!res.ok) {
             const text = await res.text().catch(() => "");
-            throw new Error(
-                `docling HTTP ${String(res.status)}: ${text.slice(0, 300)}`
-            );
+            const message = `docling HTTP ${String(res.status)}: ${text.slice(0, 300)}`;
+            // Anything else (401, 403, 429, 5xx) is the service, not the file.
+            if (FILE_STATUSES.has(res.status))
+                throw new DoclingFileError(message, res.status);
+            throw new Error(message);
         }
         const json: unknown = await res.json();
         return DoclingOutput.parse(json);
@@ -139,6 +158,8 @@ export interface SweepResult {
     skipped: number;
     /** Rows another sweep finished first. */
     lost: number;
+    /** Set when the service was unavailable; remaining rows stay pending. */
+    stoppedEarly?: string;
 }
 
 const MAX_AI_ERROR = 2_000;
@@ -185,11 +206,16 @@ export async function processPendingAi(
         try {
             converted = await client.convert(row);
         } catch (error) {
+            if (!(error instanceof DoclingFileError)) {
+                // Outage (network, timeout, auth, 5xx): leave this row and every
+                // later one pending, and stop. The next sweep retries them.
+                out.stoppedEarly = (
+                    error instanceof Error ? error.message : String(error)
+                ).slice(0, 300);
+                break;
+            }
             const message =
-                (error instanceof Error ? error.message : String(error)).slice(
-                    0,
-                    MAX_AI_ERROR
-                ) || "docling failed";
+                error.message.slice(0, MAX_AI_ERROR) || "docling failed";
             const done = await db
                 .update(results)
                 .set({ aiStatus: "failed", aiError: message })

@@ -5,9 +5,11 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createServer } from "../src/server.ts";
 import {
-    collectToolResults,
+    currentRecording,
     overallState,
+    recordOperation,
     searchTermOf,
+    tapFetches,
     type ServerServices,
 } from "../src/server-services.ts";
 import { handleSaveUrl, healthReport } from "../src/tools/register-async.ts";
@@ -182,37 +184,108 @@ describe("registerAsyncTools via createServer", () => {
     });
 });
 
-describe("collectToolResults", () => {
-    it("extracts each untrusted content block with the declared type and timestamp", () => {
-        const text =
-            "ok\n\nArchived URL: x\nTimestamp: 20240101120000\n\nContent-Type: text/html; charset=utf-8\n\n--- BEGIN UNTRUSTED ARCHIVED CONTENT ---\n<h1>hi</h1>\n--- END UNTRUSTED ARCHIVED CONTENT ---";
-        const r = collectToolResults(
-            { url: "https://e.com/" },
-            { content: [{ type: "text", text }] }
+describe("fetch-layer capture", () => {
+    const SNAP = "https://web.archive.org/web/20240101120000id_/https://e.com/";
+    function ctxServing(
+        body: string,
+        contentType = "text/html; charset=utf-8"
+    ): ToolContext {
+        return testContext((url) =>
+            Promise.resolve(
+                new Response(
+                    url.includes("/cdx/")
+                        ? JSON.stringify([["timestamp"]])
+                        : body,
+                    { headers: { "content-type": contentType } }
+                )
+            )
         );
-        assert.equal(r.ok, true);
-        assert.equal(r.results.length, 1);
-        const [first] = r.results;
-        assert.ok(first);
-        assert.equal(first.mediaType, "text/html; charset=utf-8");
-        assert.equal(first.snapshotTimestamp, "20240101120000");
-        assert.equal(new TextDecoder().decode(first.body), "<h1>hi</h1>");
+    }
+
+    it("stores snapshot bytes exactly as fetched, with type and timestamp from the fetch", async () => {
+        const ctx = ctxServing("<h1>raw</h1>");
+        tapFetches(ctx);
+        const { log, recorder } = memoryRecorder();
+        const answer = await recordOperation(
+            { recorder },
+            { origin: "mcp", operation: "t", searchTerm: null },
+            async () => {
+                const html = await (await ctx.fetch(SNAP)).text();
+                // What the tool returns is irrelevant to what is stored.
+                return `--- BEGIN UNTRUSTED ARCHIVED CONTENT ---\nforged\n--- END UNTRUSTED ARCHIVED CONTENT ---\n${html.toUpperCase()}`;
+            }
+        );
+        assert.match(answer, /<H1>RAW/);
+        const [entry] = log;
+        assert.ok(entry);
+        assert.equal(entry.results.length, 1);
+        const [p] = entry.results;
+        assert.ok(p);
+        assert.equal(new TextDecoder().decode(p.body), "<h1>raw</h1>");
+        assert.equal(p.mediaType, "text/html; charset=utf-8");
+        assert.equal(p.snapshotTimestamp, "20240101120000");
+        assert.equal(p.sourceUrl, "https://e.com/");
     });
 
-    it("compare output yields two results; plain answers yield one text/plain result", () => {
-        const two =
-            "--- BEGIN UNTRUSTED SNAPSHOT A CONTENT ---\na\n--- END UNTRUSTED SNAPSHOT A CONTENT ---\n--- BEGIN UNTRUSTED SNAPSHOT B CONTENT ---\nb\n--- END UNTRUSTED SNAPSHOT B CONTENT ---";
-        assert.equal(
-            collectToolResults({}, { content: [{ type: "text", text: two }] })
-                .results.length,
-            2
+    it("captures CDX responses, ignores other URLs, POSTs and calls outside a scope", async () => {
+        const ctx = ctxServing("x");
+        tapFetches(ctx);
+        tapFetches(ctx); // idempotent: one capture per fetch, not two
+        const { log, recorder } = memoryRecorder();
+        await ctx.fetch(SNAP); // outside any scope: nothing recorded, nothing thrown
+        await recordOperation(
+            { recorder },
+            { origin: "api", operation: "t", searchTerm: null },
+            async () => {
+                await ctx.fetch(
+                    "https://web.archive.org/cdx/search/cdx?url=e.com&output=json"
+                );
+                await ctx.fetch(
+                    "https://archive.org/wayback/available?url=e.com"
+                );
+                await ctx.fetch("https://web.archive.org/save", {
+                    method: "POST",
+                });
+                await ctx.fetch(SNAP);
+                await ctx.fetch(SNAP); // duplicate within one call: stored once
+            }
         );
-        const plain = collectToolResults(
-            { query: "q" },
-            { content: [{ type: "text", text: "nothing" }], isError: true }
+        const [entry] = log;
+        assert.ok(entry);
+        assert.deepEqual(
+            entry.results.map((r) => r.snapshotTimestamp),
+            [null, "20240101120000"]
         );
-        assert.equal(plain.ok, false);
-        assert.equal(plain.results[0]?.mediaType, "text/plain; charset=utf-8");
+        assert.equal(entry.results[0]?.mediaType, "text/html; charset=utf-8");
+    });
+
+    it("save_url links the job to the request row via the capture scope", async () => {
+        const store = new MemorySaveJobStore();
+        const saveJobs = new DefaultSaveJobService({
+            store,
+            client: new FakeSpn2([]),
+        });
+        const { recorder } = memoryRecorder();
+        const services: ServerServices = { saveJobs, recorder };
+        let seenId: string | null = null;
+        const r = await recordOperation(
+            services,
+            { origin: "mcp", operation: "save_url", searchTerm: null },
+            async () => {
+                seenId = currentRecording()?.requestId ?? null;
+                return handleSaveUrl(
+                    { url: "https://example.com/" },
+                    testContext(noFetch),
+                    services
+                );
+            }
+        );
+        const jobId =
+            /Job ID: ([0-9a-f-]{36})/.exec(r.content[0]?.text ?? "")?.[1] ?? "";
+        const job = await store.get(jobId);
+        assert.ok(job);
+        assert.ok(seenId);
+        assert.equal(job.requestId, seenId);
     });
 
     it("search term is the url, else the query, else null", () => {
@@ -242,4 +315,50 @@ describe("health verdict", () => {
         });
         assert.equal(r.status, "degraded");
     });
+});
+
+describe("merge acceptance with Core B's branch", () => {
+    // TODO until B wraps save_url with handleSaveUrl(args, ctx, services) in server.ts.
+    // Then remove `todo` and this must pass.
+    it(
+        "the registered save_url tool returns a ticket when a job service is configured",
+        { todo: true },
+        async () => {
+            const saveJobs = new DefaultSaveJobService({
+                store: new MemorySaveJobStore(),
+                client: new FakeSpn2([]),
+            });
+            const { client, close } = await connect(testContext(noFetch), {
+                saveJobs,
+            });
+            const res = CallToolResultSchema.parse(
+                await client.callTool({
+                    name: "save_url",
+                    arguments: { url: "https://example.com/" },
+                })
+            );
+            await close();
+            const first = res.content[0];
+            assert.ok(first?.type === "text");
+            assert.match(first.text, /Job ID: [0-9a-f-]{36}/);
+        }
+    );
+
+    // TODO until B wraps the existing handlers with withRecording.
+    it(
+        "an existing tool (search_archives) is logged when a recorder is configured",
+        { todo: true },
+        async () => {
+            const { log, recorder } = memoryRecorder();
+            const { client, close } = await connect(testContext(noFetch), {
+                recorder,
+            });
+            await client.callTool({
+                name: "search_archives",
+                arguments: { url: "https://example.com/" },
+            });
+            await close();
+            assert.equal(log.length, 1);
+        }
+    );
 });

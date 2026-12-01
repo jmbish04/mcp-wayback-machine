@@ -20,6 +20,15 @@ import type {
 } from "../../contracts/requests.ts";
 import type { Fetcher } from "./types.ts";
 
+const StaleResponse = z.object({
+    locations: z.array(
+        z
+            .string()
+            .trim()
+            .regex(/^\/[^/]/)
+    ),
+});
+
 const PutResponse = z.object({
     diskLocation: z
         .string()
@@ -126,6 +135,23 @@ export class HttpResultByteStore implements ResultByteStore {
                 `Byte store read failed: HTTP ${String(res.status)}`
             );
         return new Uint8Array(await res.arrayBuffer());
+    }
+
+    /** Unreferenced-file sweep support: files older than the cutoff. */
+    async listStale(olderThanHours: number, limit: number): Promise<string[]> {
+        const res = await this.fetcher.fetch(
+            `${this.base}/results/stale?older_than_hours=${String(olderThanHours)}&limit=${String(limit)}`,
+            {
+                headers: this.auth(),
+                signal: AbortSignal.timeout(this.timeoutMs),
+            }
+        );
+        if (!res.ok)
+            throw new Error(
+                `Byte store stale listing failed: HTTP ${String(res.status)}`
+            );
+        const json: unknown = await res.json();
+        return StaleResponse.parse(json).locations;
     }
 
     async delete(diskLocation: string): Promise<void> {

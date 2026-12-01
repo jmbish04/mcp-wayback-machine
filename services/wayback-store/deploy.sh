@@ -24,7 +24,7 @@ set -euo pipefail
 id wayback >/dev/null 2>&1 || useradd --system --home /srv/wayback-store --shell /usr/sbin/nologin wayback
 mkdir -p /srv/wayback-store /etc/wayback-store
 chown wayback:wayback /srv/wayback-store
-mountpoint -q /srv/wayback-store || echo "WARNING: /srv/wayback-store is not a mount point; bytes would land on the root disk" >&2
+mountpoint -q /srv/wayback-store || { echo "REFUSING: /srv/wayback-store is not a mount point; result bytes would land on the root disk. Mount the guest data disk (vg_sdc) there first." >&2; exit 1; }
 cd /opt/wayback-store
 python3 -m venv .venv
 .venv/bin/pip install -q --upgrade pip

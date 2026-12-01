@@ -26,6 +26,15 @@ function encodeCursor(row: RequestRow): string {
     );
 }
 
+/** A malformed or forged cursor: the HTTP layer maps this to 400, not 500. */
+export class InvalidCursorError extends Error {
+    readonly status = 400;
+    constructor() {
+        super("Invalid cursor");
+        this.name = "InvalidCursorError";
+    }
+}
+
 function decodeCursor(cursor: string): { ts: Date; id: string } {
     const raw = Buffer.from(cursor, "base64url").toString("utf8");
     const [iso, id] = raw.split("|");
@@ -35,7 +44,7 @@ function decodeCursor(cursor: string): { ts: Date; id: string } {
         !/^[0-9a-f-]{36}$/.test(id) ||
         Number.isNaN(ts.getTime())
     ) {
-        throw new Error("Invalid cursor");
+        throw new InvalidCursorError();
     }
     return { ts, id };
 }

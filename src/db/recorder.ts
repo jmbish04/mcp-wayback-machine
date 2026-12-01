@@ -249,6 +249,8 @@ export interface RecordCallOptions {
      * touched; without one they are awaited (tests, CLI one-shots).
      */
     defer?: Defer;
+    /** Told the request id (null when logging is down) before the work starts. */
+    onBegin?: (requestId: string | null) => void;
 }
 
 /**
@@ -269,6 +271,7 @@ export async function recordCall<T>(
 ): Promise<T> {
     if (recorder === undefined) return work();
     const id = await recorder.begin(meta);
+    options.onBegin?.(id);
     const finish = (tail: Promise<void>): Promise<void> => {
         if (options.defer !== undefined) {
             options.defer(tail);

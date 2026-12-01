@@ -234,6 +234,52 @@ describe("buildStorageServices", () => {
         );
     });
 
+    it("refuses SAVE_JOBS=memory in a Worker", () => {
+        assert.throws(
+            () =>
+                buildStorageServices(
+                    { SAVE_JOBS: "memory" },
+                    { ...deps, runtime: "worker" }
+                ),
+            /not allowed in a Worker/
+        );
+    });
+
+    it("health probes D1 and Postgres for real, so an outage changes the verdict", async () => {
+        const brokenD1 = {
+            prepare: () => ({
+                bind: () => {
+                    throw new Error("x");
+                },
+                run: () => Promise.reject(new Error("d1 down")),
+                all: () => Promise.reject(new Error("d1 down")),
+                first: () => Promise.reject(new Error("d1 down")),
+            }),
+        };
+        const okStore: Fetcher = {
+            fetch: () => Promise.resolve(new Response("{}", { status: 200 })),
+        };
+        const s = buildStorageServices(
+            {
+                SAVE_JOBS: "d1",
+                DB: brokenD1,
+                REQUEST_LOG: "postgres",
+                STORE: okStore,
+                WAYBACK_DATABASE_URL: "postgres://u:p@127.0.0.1:1/none",
+            },
+            deps
+        );
+        try {
+            const h = await s.health();
+            const byName = new Map(h.map((c) => [c.name, c.state]));
+            assert.equal(byName.get("save-jobs"), "down");
+            assert.equal(byName.get("request-log"), "down");
+            assert.equal(byName.get("storage-lxc"), "ok");
+        } finally {
+            await s.close();
+        }
+    });
+
     it("health reports a down LXC cache without failing the verdict's critical path", async () => {
         const f: Fetcher = { fetch: () => Promise.reject(new Error("down")) };
         const s = buildStorageServices(

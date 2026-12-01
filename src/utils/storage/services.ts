@@ -12,6 +12,7 @@
  * misconfigured deploy fails loudly instead of silently logging nothing.
  */
 
+import { sql } from "drizzle-orm";
 import { connectDb, type DbHandle } from "../../db/client.ts";
 import { SafeRecorder, PostgresRequestRecorder } from "../../db/recorder.ts";
 import {
@@ -52,6 +53,8 @@ export interface StorageServicesEnv extends StorageEnv {
 export interface BuildOptions {
     defaultCache: () => CacheBackend;
     defaultKind: "cloudflare-cache" | "disk";
+    /** "worker" refuses SAVE_JOBS=memory (state does not survive the request). */
+    runtime?: "worker" | "node";
     waitUntil?: (p: Promise<unknown>) => void;
     origin?: "api" | "mcp";
     /** Per-request IA keys from headers; makes saves "caller" jobs. */
@@ -72,6 +75,22 @@ export interface StorageServices {
 }
 
 const STORE_BASE = "http://store.internal";
+
+async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            p,
+            new Promise<never>((_r, reject) => {
+                timer = setTimeout(() => {
+                    reject(new Error(`timed out after ${String(ms)}ms`));
+                }, ms);
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
 
 function storeTarget(
     env: StorageServicesEnv
@@ -137,6 +156,10 @@ export function buildStorageServices(
 
     let saveJobs: SaveJobService | undefined;
     const jobsMode = (env.SAVE_JOBS ?? "off").trim();
+    if (jobsMode === "memory" && options.runtime === "worker") {
+        // A Worker isolate does not outlive the request; memory jobs would vanish.
+        throw new Error("SAVE_JOBS=memory is not allowed in a Worker; use d1");
+    }
     if (jobsMode === "d1" || jobsMode === "memory") {
         if (jobsMode === "d1" && env.DB === undefined) {
             throw new Error("SAVE_JOBS=d1 needs the DB (D1) binding");
@@ -173,10 +196,35 @@ export function buildStorageServices(
                 severity: "degraded-only",
             });
         }
-        if (recorder !== undefined) {
+        if (db !== undefined) {
+            // Probe the database itself: the recorder's counter is per request
+            // and starts at zero, so on its own it can never report an outage.
+
+            let ok = recorder?.health().ok ?? true;
+            try {
+                await withTimeout(db.db.execute(sql`select 1`), 2_000);
+            } catch {
+                ok = false;
+            }
             out.push({
                 name: "request-log",
-                state: recorder.health().ok ? "ok" : "degraded",
+                state: ok ? "ok" : "down",
+                severity: "degraded-only",
+            });
+        }
+        if (env.DB !== undefined && jobsMode === "d1") {
+            let ok = true;
+            try {
+                await withTimeout(
+                    env.DB.prepare("SELECT 1 FROM save_jobs LIMIT 1").all(),
+                    2_000
+                );
+            } catch {
+                ok = false;
+            }
+            out.push({
+                name: "save-jobs",
+                state: ok ? "ok" : "down",
                 severity: "degraded-only",
             });
         }

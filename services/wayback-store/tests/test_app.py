@@ -77,7 +77,7 @@ def test_convert_errors(client):
     c, _ = client
     rid = str(uuid.uuid4())
     loc = c.put(f"/results/{rid}/0", content=b"x", headers=H).json()["diskLocation"]
-    assert c.post("/convert", json={"diskLocation": loc, "mediaType": "application/x-broken"}, headers=H).status_code == 502
+    assert c.post("/convert", json={"diskLocation": loc, "mediaType": "application/x-broken"}, headers=H).status_code == 422
     assert c.post("/convert", json={"diskLocation": loc, "mediaType": "application/json"}, headers=H).status_code == 415
     assert c.post("/convert", json={"diskLocation": "/etc/passwd", "mediaType": "text/html"}, headers=H).status_code == 400
 
@@ -103,3 +103,49 @@ def test_health_has_no_paths(client):
     assert r.status_code == 200
     assert str(root) not in r.text
     assert r.json() == {"status": "ok", "components": {"disk": "ok", "docling": "ok"}}
+
+
+def test_short_writes_are_completed(client, monkeypatch):
+    """A nearly full disk can make os.write return fewer bytes; all must land."""
+    import os as _os
+    import wayback_store.app as appmod
+
+    real_write = _os.write
+
+    def dribble(fd, data):
+        return real_write(fd, bytes(data[:3]))  # at most 3 bytes per call
+
+    monkeypatch.setattr(appmod.os, "write", dribble)
+    c, _ = client
+    rid = str(uuid.uuid4())
+    payload = b"0123456789" * 100
+    body = c.put(f"/results/{rid}/0", content=payload, headers=H).json()
+    assert Path(body["diskLocation"]).read_bytes() == payload
+    assert body["byteSize"] == len(payload)
+
+
+def test_zero_byte_write_fails_and_leaves_no_file(client, monkeypatch):
+    import wayback_store.app as appmod
+
+    monkeypatch.setattr(appmod.os, "write", lambda fd, data: 0)
+    c, root = client
+    rid = str(uuid.uuid4())
+    with pytest.raises(OSError):
+        c.put(f"/results/{rid}/0", content=b"abc", headers=H)
+    leftovers = list((root / "results").rglob("*")) if (root / "results").exists() else []
+    assert not [p for p in leftovers if p.is_file()]
+
+
+def test_stale_listing_only_returns_old_files(client):
+    import os as _os
+
+    c, _ = client
+    rid = str(uuid.uuid4())
+    old = c.put(f"/results/{rid}/0", content=b"old", headers=H).json()["diskLocation"]
+    new = c.put(f"/results/{rid}/1", content=b"new", headers=H).json()["diskLocation"]
+    t = time.time() - 48 * 3600
+    _os.utime(old, (t, t))
+    got = c.get("/results/stale", params={"older_than_hours": 24}, headers=H).json()["locations"]
+    assert got == [old]
+    assert new not in got
+    assert c.get("/results/stale").status_code == 401

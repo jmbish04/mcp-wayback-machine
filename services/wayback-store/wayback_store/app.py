@@ -26,12 +26,21 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+import threading
 
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 KEY_RE = re.compile(r"^[a-f0-9]{16,128}$")
 MAX_RESULT_BYTES = 64 * 1024 * 1024
 MAX_CACHE_BYTES = 8 * 1024 * 1024
+
+class ConvertBody(BaseModel):
+    diskLocation: str
+    mediaType: str
+    sourceUrl: str = ""
+
 
 # A converter takes (raw_path, media_type) and returns Markdown text.
 Converter = Callable[[Path, str], str]
@@ -78,9 +87,20 @@ def write_atomic(path: Path, data: bytes) -> None:
     tmp = path.parent / f".tmp-{uuid.uuid4().hex}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
     try:
-        os.write(fd, data) if data else None
+        # os.write may write fewer bytes than asked (nearly full disk); loop until
+        # every byte is down, so the reported size and hash describe the file.
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write: 0 bytes written")
+            view = view[written:]
         os.fsync(fd)
-    finally:
+    except Exception:
+        os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+    else:
         os.close(fd)
     try:
         os.replace(tmp, path)
@@ -104,6 +124,8 @@ def create_app(root: Path, token: str, converter: Optional[Converter] = None) ->
     results_root = root / "results"
     cache_root = root / "cache"
     convert = converter or docling_converter
+    convert_slots = threading.BoundedSemaphore(int(os.environ.get("STORE_CONVERT_CONCURRENCY", "2")))
+    health_cache: dict = {"at": 0.0, "body": None}
     app = FastAPI(title="wayback-store", docs_url=None, redoc_url=None, openapi_url=None)
 
     def auth(authorization: str = Header(default="")) -> None:
@@ -126,7 +148,12 @@ def create_app(root: Path, token: str, converter: Optional[Converter] = None) ->
         return results_root / request_id[:2] / request_id / name
 
     @app.get("/health")
-    def health() -> dict:
+    def health() -> JSONResponse:
+        # Public and unauthenticated: probe the disk at most every 5 s, not per call.
+        now = time.monotonic()
+        if health_cache["body"] is not None and now - health_cache["at"] < 5:
+            status, body = health_cache["body"]
+            return JSONResponse(body, status_code=status)
         components = {"disk": "ok", "docling": "ok"}
         try:
             probe = root / ".health"
@@ -143,7 +170,10 @@ def create_app(root: Path, token: str, converter: Optional[Converter] = None) ->
             except Exception:
                 components["docling"] = "down"
         ok = all(v == "ok" for v in components.values())
-        return JSONResponse({"status": "ok" if ok else "degraded", "components": components}, status_code=200 if ok else 503)
+        body = {"status": "ok" if ok else "degraded", "components": components}
+        status = 200 if ok else 503
+        health_cache["at"], health_cache["body"] = now, (status, body)
+        return JSONResponse(body, status_code=status)
 
     # ---- result bytes ---------------------------------------------------
     @app.put("/results/{request_id}/{ordinal}", dependencies=[Depends(auth)], status_code=201)
@@ -155,7 +185,7 @@ def create_app(root: Path, token: str, converter: Optional[Converter] = None) ->
             raise HTTPException(status_code=413, detail="result too large")
         # Unique per put: a second put for the same ordinal never overwrites the first.
         path = result_path(request_id, f"{ordinal}-{uuid.uuid4()}.bin")
-        write_atomic(path, body)
+        await run_in_threadpool(write_atomic, path, body)
         return {"diskLocation": str(path), "byteSize": len(body), "sha256": sha256_hex(body)}
 
     @app.get("/results", dependencies=[Depends(auth)])
@@ -165,17 +195,40 @@ def create_app(root: Path, token: str, converter: Optional[Converter] = None) ->
             raise HTTPException(status_code=404, detail="not found")
         return Response(path.read_bytes(), media_type="application/octet-stream")
 
+    @app.get("/results/stale", dependencies=[Depends(auth)])
+    def stale_results(older_than_hours: float = 24, limit: int = 500) -> dict:
+        """Files older than the cutoff, for the unreferenced-file sweep.
+
+        The service cannot see Postgres; the caller checks each location
+        against the results table and deletes only unreferenced ones.
+        """
+        cutoff = time.time() - older_than_hours * 3600
+        out: list[str] = []
+        if results_root.exists():
+            for p in results_root.rglob("*"):
+                if len(out) >= max(1, min(limit, 5000)):
+                    break
+                if p.is_file() and not p.name.startswith(".") and p.stat().st_mtime < cutoff:
+                    out.append(str(p))
+        return {"locations": out}
+
     @app.delete("/results", dependencies=[Depends(auth)], status_code=204)
     def delete_result(location: str) -> Response:
         contained(location).unlink(missing_ok=True)
         return Response(status_code=204)
 
     # ---- AI copy (docling) ----------------------------------------------
+    # Plain def: FastAPI runs it in its threadpool, so a slow PDF never blocks
+    # the event loop that serves PUT/GET/health. The semaphore bounds how many
+    # docling conversions run at once.
     @app.post("/convert", dependencies=[Depends(auth)])
-    async def convert_result(request: Request) -> dict:
-        payload = await request.json()
-        raw = contained(str(payload.get("diskLocation", "")))
-        media_type = str(payload.get("mediaType", ""))
+    def convert_result(body: ConvertBody) -> dict:
+        with convert_slots:
+            return _convert(body)
+
+    def _convert(body: "ConvertBody") -> dict:
+        raw = contained(body.diskLocation)
+        media_type = body.mediaType
         if not raw.is_file() or raw.suffix != ".bin":
             raise HTTPException(status_code=404, detail="raw result not found")
         try:
@@ -183,7 +236,8 @@ def create_app(root: Path, token: str, converter: Optional[Converter] = None) ->
         except ValueError as e:
             raise HTTPException(status_code=415, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001 - report to the sweep, which records ai_error
-            raise HTTPException(status_code=502, detail=f"conversion failed: {type(e).__name__}: {e}"[:500]) from e
+            # 422: this file failed. Never 5xx, which the sweep reads as an outage.
+            raise HTTPException(status_code=422, detail=f"conversion failed: {type(e).__name__}: {e}"[:500]) from e
         data = markdown.encode("utf-8")
         ai_path = raw.with_name(f"{raw.stem}.ai.md")
         write_atomic(ai_path, data)
@@ -222,7 +276,7 @@ def create_app(root: Path, token: str, converter: Optional[Converter] = None) ->
             float(entry["expiry"])
         except (ValueError, KeyError, TypeError):
             raise HTTPException(status_code=400, detail="invalid entry")
-        write_atomic(cache_path(key), body)
+        await run_in_threadpool(write_atomic, cache_path(key), body)
         return Response(status_code=204)
 
     @app.delete("/cache/{key}", dependencies=[Depends(auth)], status_code=204)

@@ -12,7 +12,16 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, unlink } from "node:fs/promises";
+import {
+    mkdir,
+    open,
+    readdir,
+    readFile,
+    rename,
+    rm,
+    stat,
+    unlink,
+} from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type {
     ResultByteStore,
@@ -120,6 +129,33 @@ export class DiskResultByteStore implements ResultByteStore {
                 return undefined;
             throw error;
         }
+    }
+
+    /** Files older than the cutoff, for the unreferenced-file sweep. */
+    async listStale(olderThanHours: number, limit: number): Promise<string[]> {
+        const cutoff = Date.now() - olderThanHours * 3_600_000;
+        const out: string[] = [];
+        const walk = async (dir: string): Promise<void> => {
+            let entries;
+            try {
+                entries = await readdir(dir, { withFileTypes: true });
+            } catch {
+                return;
+            }
+            for (const e of entries) {
+                if (out.length >= limit) return;
+                const p = join(dir, e.name);
+                if (e.isDirectory()) await walk(p);
+                else if (
+                    e.isFile() &&
+                    !e.name.startsWith(".") &&
+                    (await stat(p)).mtimeMs < cutoff
+                )
+                    out.push(p);
+            }
+        };
+        await walk(this.root);
+        return out;
     }
 
     async delete(diskLocation: string): Promise<void> {

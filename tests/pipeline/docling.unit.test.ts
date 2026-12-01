@@ -7,6 +7,8 @@ import {
     doclingSupports,
     processPendingAi,
     type DoclingClient,
+    DoclingFileError,
+    HttpDoclingClient,
 } from "../../src/pipeline/docling.ts";
 import { PostgresRequestRecorder } from "../../src/db/recorder.ts";
 import { getRequestResults } from "../../src/db/queries.ts";
@@ -64,7 +66,9 @@ describe("processPendingAi (PGlite)", () => {
             convert: (i) => {
                 seen.push(i.mediaType);
                 if (i.mediaType === "application/pdf")
-                    return Promise.reject(new Error("docling crashed"));
+                    return Promise.reject(
+                        new DoclingFileError("docling crashed", 422)
+                    );
                 return Promise.resolve({
                     aiLocation: i.diskLocation.replace(/\.bin$/, ".ai.md"),
                     aiMediaType: "text/markdown",
@@ -101,6 +105,66 @@ describe("processPendingAi (PGlite)", () => {
 
         // A second sweep has nothing left to do.
         assert.equal((await processPendingAi(ctx.db, client)).picked, 0);
+    });
+
+    it("an outage leaves every row pending and stops the sweep", async () => {
+        let calls = 0;
+        const down: DoclingClient = {
+            convert: () => {
+                calls += 1;
+                return Promise.reject(new TypeError("fetch failed"));
+            },
+            health: () => Promise.resolve({ ok: false, detail: "" }),
+        };
+        const r = await processPendingAi(ctx.db, down);
+        assert.equal(r.failed, 0);
+        assert.equal(r.succeeded, 0);
+        assert.match(r.stoppedEarly ?? "", /fetch failed/);
+        assert.equal(
+            calls,
+            1,
+            "stops at the first outage instead of hammering the service"
+        );
+        const got = await getRequestResults(ctx.db, reqId);
+        assert.ok(got);
+        const html = got.results.find((x) =>
+            x.mediaType.startsWith("text/html")
+        );
+        assert.equal(html?.aiStatus, "pending");
+    });
+
+    it("HttpDoclingClient: 422/415/404 are file errors; 401/503 are outages", async () => {
+        for (const [status, isFile] of [
+            [422, true],
+            [415, true],
+            [404, true],
+            [401, false],
+            [503, false],
+            [502, false],
+        ] as const) {
+            const c = new HttpDoclingClient({
+                baseUrl: "http://s",
+                fetcher: {
+                    fetch: () => Promise.resolve(new Response("x", { status })),
+                },
+            });
+            const err: unknown = await c
+                .convert({
+                    diskLocation: "/a/0-x.bin",
+                    mediaType: "text/html",
+                    sourceUrl: "u",
+                })
+                .then(
+                    () => undefined,
+                    (e: unknown) => e
+                );
+            assert.equal(
+                err instanceof DoclingFileError,
+                isFile,
+                String(status)
+            );
+            assert.ok(err instanceof Error, String(status));
+        }
     });
 
     it("does not overwrite a row another sweep already finished", async () => {

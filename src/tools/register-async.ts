@@ -17,7 +17,10 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { MIN_POLL_INTERVAL_SECONDS } from "../contracts/spn2.ts";
 import {
+    currentRecording,
     overallState,
+    recordOperation,
+    tapFetches,
     withRecording,
     type ComponentHealth,
     type ComponentState,
@@ -28,7 +31,7 @@ import { FindChangeTimestamp, findChangeTimestamp } from "./find-change.ts";
 import { GetSaveStatus, getSaveStatus } from "./job-status.ts";
 import { saveUrl, type SaveUrl } from "./save.ts";
 
-export { withRecording };
+export { currentRecording, recordOperation, withRecording };
 
 function toolResult(success: boolean, text: string) {
     return {
@@ -52,7 +55,8 @@ export async function handleSaveUrl(
                 url,
                 options,
                 credentialSource,
-                requestId: null,
+                // Links save_jobs.request_id to this call's request row (null when not logging).
+                requestId: currentRecording()?.requestId ?? null,
             });
             // A caller-credential job is advanced on the caller's keys after the
             // response (rule 3); it is never visible to the drainer.
@@ -115,6 +119,8 @@ export function registerAsyncTools(
     ctx: ToolContext,
     services?: ServerServices
 ): void {
+    // Capture snapshot/CDX bytes for the request log at the fetch layer.
+    if (services?.recorder !== undefined) tapFetches(ctx);
     const jobs = services?.saveJobs;
     if (jobs !== undefined) {
         server.registerTool(
